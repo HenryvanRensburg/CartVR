@@ -20,6 +20,9 @@ interface OrganizerDao {
     @Query("SELECT * FROM household_profiles ORDER BY displayName COLLATE NOCASE ASC")
     fun observeHouseholdProfiles(): Flow<List<HouseholdProfileEntity>>
 
+    @Query("SELECT * FROM household_profiles ORDER BY displayName COLLATE NOCASE ASC")
+    suspend fun getHouseholdProfilesSnapshot(): List<HouseholdProfileEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfiles(profiles: List<HouseholdProfileEntity>)
 
@@ -57,6 +60,9 @@ interface OrganizerDao {
     // --- Tasks ---
     @Query("SELECT * FROM tasks WHERE deletedAt IS NULL ORDER BY sortOrder ASC, createdAt DESC")
     fun observeActiveTasks(): Flow<List<TaskEntity>>
+
+    @Query("SELECT * FROM tasks WHERE deletedAt IS NULL ORDER BY sortOrder ASC, createdAt DESC")
+    suspend fun getActiveTasksSnapshot(): List<TaskEntity>
 
     @Query("SELECT * FROM tasks WHERE id = :id LIMIT 1")
     suspend fun getTaskById(id: String): TaskEntity?
@@ -131,6 +137,9 @@ interface OrganizerDao {
     // --- Calendar Events ---
     @Query("SELECT * FROM calendar_events WHERE deletedAt IS NULL ORDER BY startAt ASC")
     fun observeActiveCalendarEvents(): Flow<List<CalendarEventEntity>>
+
+    @Query("SELECT * FROM calendar_events WHERE deletedAt IS NULL ORDER BY startAt ASC")
+    suspend fun getActiveCalendarEventsSnapshot(): List<CalendarEventEntity>
 
     @Query("SELECT * FROM calendar_events WHERE id = :id LIMIT 1")
     suspend fun getCalendarEventById(id: String): CalendarEventEntity?

@@ -29,6 +29,7 @@ class AppPreferences(private val context: Context) {
         val LAST_SYNCED_AT = stringPreferencesKey("last_synced_at")
         val USER_ROLE = stringPreferencesKey("user_role")
         val USER_DISPLAY_NAME = stringPreferencesKey("user_display_name")
+        val USER_ID = stringPreferencesKey("user_id")
 
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val NOTIFY_ON_CHECKED = booleanPreferencesKey("notify_on_checked")
@@ -59,6 +60,7 @@ class AppPreferences(private val context: Context) {
     val lastSyncedAt: Flow<String?> = context.dataStore.data.map { it[Keys.LAST_SYNCED_AT] }
     val isAdmin: Flow<Boolean> = context.dataStore.data.map { it[Keys.USER_ROLE] == "admin" }
     val displayName: Flow<String?> = context.dataStore.data.map { it[Keys.USER_DISPLAY_NAME] }
+    val userId: Flow<String?> = context.dataStore.data.map { it[Keys.USER_ID] }
 
     val notificationsEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.NOTIFICATIONS_ENABLED] ?: false }
     val notifyOnChecked: Flow<Boolean> = context.dataStore.data.map { it[Keys.NOTIFY_ON_CHECKED] ?: false }
@@ -103,6 +105,10 @@ class AppPreferences(private val context: Context) {
             it[Keys.USER_DISPLAY_NAME] = displayName
             it[Keys.USER_ROLE] = role
         }
+    }
+
+    suspend fun setUserId(userId: String) {
+        context.dataStore.edit { it[Keys.USER_ID] = userId }
     }
 
     suspend fun setLastSyncedAt(isoTimestamp: String) {
@@ -174,6 +180,7 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.LAST_SYNCED_AT)
             it.remove(Keys.USER_ROLE)
             it.remove(Keys.USER_DISPLAY_NAME)
+            it.remove(Keys.USER_ID)
             it.remove(Keys.LIVE_MODE_ENABLED)
             it.remove(Keys.LIVE_MODE_STOP_AT_MS)
             it.remove(Keys.LAST_NOTIFIED_AT)

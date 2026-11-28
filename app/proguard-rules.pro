@@ -16,3 +16,7 @@
 -keep class com.google.mlkit.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
+
+# Jetpack Glance AppWidgets
+-keep class * implements androidx.glance.appwidget.action.ActionCallback { *; }
+-keep class com.cartvr.app.widget.** { *; }

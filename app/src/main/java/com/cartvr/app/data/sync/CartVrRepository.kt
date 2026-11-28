@@ -49,8 +49,10 @@ import com.cartvr.app.data.remote.dto.TaskSubtaskDto
 import com.cartvr.app.data.remote.dto.toDto
 import com.cartvr.app.data.remote.dto.toEntity
 import com.cartvr.app.domain.CalendarRecurrence
+import com.cartvr.app.domain.ParsedItemInput
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.TaskRecurrence
+import com.cartvr.app.widget.WidgetUpdater
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -118,6 +120,22 @@ data class BarcodeLookupResult(
     val brand: String? = null,
     val existingRecordId: String? = null
 )
+
+data class BatchImportSummary(
+    val addedCount: Int,
+    val restoredCount: Int,
+    val updatedCount: Int,
+    val alreadyExistsCount: Int
+) {
+    fun formatMessage(): String {
+        val parts = mutableListOf<String>()
+        if (addedCount > 0) parts += "Added $addedCount item${if (addedCount == 1) "" else "s"}"
+        if (restoredCount > 0) parts += "$restoredCount moved back from Completed"
+        if (updatedCount > 0) parts += "$updatedCount updated"
+        if (alreadyExistsCount > 0) parts += "$alreadyExistsCount already on list"
+        return if (parts.isEmpty()) "No items imported" else parts.joinToString(" • ")
+    }
+}
 
 class CartVrRepository(
     private val dao: CartVrDao,
@@ -205,6 +223,10 @@ class CartVrRepository(
         }
     }
 
+    private fun refreshWidgetsAsync() {
+        appContext?.let { WidgetUpdater.refreshAll(it) }
+    }
+
     suspend fun rescheduleReminders() {
         val ctx = appContext ?: return
         ReminderScheduler.rescheduleAll(ctx, organizerDao, prefs)
@@ -234,8 +256,10 @@ class CartVrRepository(
             this.email = email.trim()
             this.password = password
         }
+        currentUserId()?.let { prefs.setUserId(it) }
         syncAll()
         ensureRealtimeSubscribed()
+        refreshWidgetsAsync()
     }
 
     suspend fun signOut() {
@@ -255,6 +279,7 @@ class CartVrRepository(
         storeDao.clearProductBarcodes()
         storeDao.clearLoyaltyCards()
         prefs.clearSessionData()
+        refreshWidgetsAsync()
     }
 
     suspend fun syncAll(force: Boolean = false) {
@@ -278,6 +303,7 @@ class CartVrRepository(
                 networkMonitor.markOnline()
                 _syncState.value = SyncState.SYNCED
                 scope.launch { ensureRealtimeSubscribed() }
+                refreshWidgetsAsync()
             } else {
                 val err = result.exceptionOrNull()
                 _lastSyncError.value = err?.localizedMessage ?: err?.javaClass?.simpleName ?: "Unknown sync error"
@@ -291,6 +317,7 @@ class CartVrRepository(
     }
 
     private suspend fun resolveHouseholdId(userId: String): String? {
+        prefs.setUserId(userId)
         val members = runCatching {
             supabase.postgrest["household_members"]
                 .select(columns = Columns.raw("household_id, user_id, role, households(id, name)")) {
@@ -730,6 +757,7 @@ class CartVrRepository(
             }
             else -> Unit
         }
+        refreshWidgetsAsync()
     }
 
     private suspend fun maybeEmitRealtimeNotification(
@@ -934,6 +962,7 @@ class CartVrRepository(
             }
             else -> Unit
         }
+        refreshWidgetsAsync()
     }
 
     private suspend fun handleCategoryRealtime(action: PostgresAction) {
@@ -1011,6 +1040,7 @@ class CartVrRepository(
             }
             else -> Unit
         }
+        refreshWidgetsAsync()
     }
 
     private suspend fun handleSubtaskRealtime(action: PostgresAction) {
@@ -1062,6 +1092,7 @@ class CartVrRepository(
             }
             else -> Unit
         }
+        refreshWidgetsAsync()
     }
 
     private suspend fun handleProductBarcodeRealtime(action: PostgresAction) {
@@ -1351,6 +1382,7 @@ class CartVrRepository(
                         forceUpdateCategory = false
                     )
                 }
+                refreshWidgetsAsync()
                 scope.launch { syncAll() }
                 return ItemMutationResult.RestoredFromCompleted(existing.name, listName)
             }
@@ -1366,6 +1398,7 @@ class CartVrRepository(
                     syncStatus = SyncStatus.PENDING_UPSERT
                 )
                 dao.upsertShoppingItem(updated)
+                refreshWidgetsAsync()
                 scope.launch { syncAll() }
                 return ItemMutationResult.UpdatedExisting(existing.name, listName)
             }
@@ -1417,6 +1450,7 @@ class CartVrRepository(
             }
         }
 
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
         return ItemMutationResult.Added(cleanName, listName)
     }
@@ -1509,6 +1543,7 @@ class CartVrRepository(
                 syncStatus = SyncStatus.PENDING_UPSERT
             )
         )
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
     }
 
@@ -1522,6 +1557,7 @@ class CartVrRepository(
                 syncStatus = SyncStatus.PENDING_DELETE
             )
         )
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
     }
 
@@ -1540,6 +1576,7 @@ class CartVrRepository(
                 )
             }
         )
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
     }
 
@@ -1824,6 +1861,7 @@ class CartVrRepository(
         }
 
         rescheduleRemindersAsync()
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
         return saved to nextDue
     }
@@ -1851,6 +1889,7 @@ class CartVrRepository(
         }
 
         rescheduleRemindersAsync()
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
         return nextDue
     }
@@ -1938,6 +1977,7 @@ class CartVrRepository(
             )
         )
         rescheduleRemindersAsync()
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
     }
 
@@ -2102,6 +2142,7 @@ class CartVrRepository(
             )
         )
         rescheduleRemindersAsync()
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
     }
 
@@ -2116,6 +2157,7 @@ class CartVrRepository(
             )
         )
         rescheduleRemindersAsync()
+        refreshWidgetsAsync()
         scope.launch { syncAll() }
     }
 
@@ -2417,5 +2459,83 @@ class CartVrRepository(
             )
         )
         scope.launch { syncAll() }
+    }
+
+    // --- Fast Capture Batch Imports (Share-to-CartVR & Voice Quick-Add) ---
+
+    suspend fun addImportedShoppingItems(
+        listId: String,
+        items: List<ParsedItemInput>
+    ): BatchImportSummary {
+        var added = 0
+        var restored = 0
+        var updated = 0
+        var alreadyExists = 0
+
+        for (parsed in items) {
+            if (parsed.name.isBlank()) continue
+            when (
+                addShoppingItem(
+                    listId = listId,
+                    categoryId = parsed.suggestedCategoryId,
+                    name = parsed.name,
+                    quantity = parsed.quantity,
+                    note = parsed.note,
+                    saveAsRegular = false
+                )
+            ) {
+                is ItemMutationResult.Added -> added++
+                is ItemMutationResult.RestoredFromCompleted -> restored++
+                is ItemMutationResult.UpdatedExisting -> updated++
+                is ItemMutationResult.AlreadyExists -> alreadyExists++
+                is ItemMutationResult.DuplicateBlocked -> Unit
+            }
+        }
+        refreshWidgetsAsync()
+        return BatchImportSummary(
+            addedCount = added,
+            restoredCount = restored,
+            updatedCount = updated,
+            alreadyExistsCount = alreadyExists
+        )
+    }
+
+    suspend fun addImportedTasks(
+        taskListId: String,
+        parentTaskId: String?,
+        titles: List<String>
+    ): Int {
+        val cleanTitles = titles.map { normalizeName(it) }.filter { it.isNotEmpty() }
+        if (cleanTitles.isEmpty()) return 0
+
+        if (!parentTaskId.isNullOrBlank()) {
+            val parentTask = organizerDao.getTaskById(parentTaskId) ?: return 0
+            cleanTitles.forEach { title ->
+                addSubtask(parentTask, title)
+            }
+            refreshWidgetsAsync()
+            return cleanTitles.size
+        }
+
+        var count = 0
+        cleanTitles.forEach { title ->
+            val (created, _) = saveTask(
+                existing = null,
+                taskListId = taskListId,
+                title = title,
+                notes = null,
+                assignedTo = null,
+                status = "todo",
+                priority = "normal",
+                dueDate = null,
+                dueTime = null,
+                reminderMinutesBefore = null,
+                recurrenceRule = null,
+                initialSubtasks = emptyList()
+            )
+            if (created != null) count++
+        }
+        refreshWidgetsAsync()
+        return count
     }
 }

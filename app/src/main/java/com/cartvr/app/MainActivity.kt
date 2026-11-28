@@ -45,31 +45,61 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_DASHBOARD, false) == true) {
+        if (intent == null) return
+
+        if (Intent.ACTION_SEND == intent.action && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            intent.removeExtra(Intent.EXTRA_TEXT)
+            intent.action = null
+            if (!sharedText.isNullOrBlank()) {
+                viewModel.handleIncomingSharedText(sharedText)
+            }
+            return
+        }
+
+        if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_QUICK_ADD, false)) {
+            intent.removeExtra(NotificationHelper.EXTRA_OPEN_QUICK_ADD)
+            viewModel.openQuickAddFromWidget()
+            return
+        }
+
+        val scannerListId = intent.getStringExtra(NotificationHelper.EXTRA_OPEN_SCANNER_LIST_ID)
+        if (!scannerListId.isNullOrBlank()) {
+            intent.removeExtra(NotificationHelper.EXTRA_OPEN_SCANNER_LIST_ID)
+            viewModel.openScannerFromWidget(scannerListId)
+            return
+        }
+
+        if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_DASHBOARD, false)) {
+            intent.removeExtra(NotificationHelper.EXTRA_OPEN_DASHBOARD)
             viewModel.openDashboardFromNotification()
             return
         }
 
-        val notificationTaskId = intent?.getStringExtra(NotificationHelper.EXTRA_TASK_ID)
+        val notificationTaskId = intent.getStringExtra(NotificationHelper.EXTRA_TASK_ID)
         if (!notificationTaskId.isNullOrBlank()) {
+            intent.removeExtra(NotificationHelper.EXTRA_TASK_ID)
             viewModel.openTaskFromNotification(notificationTaskId)
             return
         }
 
-        val notificationEventId = intent?.getStringExtra(NotificationHelper.EXTRA_EVENT_ID)
+        val notificationEventId = intent.getStringExtra(NotificationHelper.EXTRA_EVENT_ID)
         if (!notificationEventId.isNullOrBlank()) {
             val eventDate = intent.getStringExtra(NotificationHelper.EXTRA_EVENT_DATE)
+            intent.removeExtra(NotificationHelper.EXTRA_EVENT_ID)
+            intent.removeExtra(NotificationHelper.EXTRA_EVENT_DATE)
             viewModel.openEventFromNotification(notificationEventId, eventDate)
             return
         }
 
-        val notificationListId = intent?.getStringExtra(NotificationHelper.EXTRA_LIST_ID)
+        val notificationListId = intent.getStringExtra(NotificationHelper.EXTRA_LIST_ID)
         if (!notificationListId.isNullOrBlank()) {
+            intent.removeExtra(NotificationHelper.EXTRA_LIST_ID)
             viewModel.openListFromNotification(notificationListId)
             return
         }
 
-        val data: Uri = intent?.data ?: return
+        val data: Uri = intent.data ?: return
         val code = data.getQueryParameter("code")
             ?: data.lastPathSegment?.takeIf {
                 !it.equals("join", ignoreCase = true) && !it.equals("invite", ignoreCase = true)

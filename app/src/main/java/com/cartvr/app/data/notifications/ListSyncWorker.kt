@@ -30,6 +30,7 @@ class ListSyncWorker(
 
         return try {
             app.repository.pollAndNotifyBackgroundChanges()
+            com.cartvr.app.widget.WidgetUpdater.refreshAllNow(applicationContext)
             Result.success()
         } catch (_: IOException) {
             if (runAttemptCount < 2) Result.retry() else Result.success()

@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.AlertDialog
@@ -530,7 +531,8 @@ fun FamilyDashboardScreen(
 fun QuickAddShoppingItemDialog(
     shoppingLists: List<ShoppingListEntity>,
     onDismiss: () -> Unit,
-    onAdd: (listId: String, rawInput: String) -> Unit
+    onAdd: (listId: String, rawInput: String) -> Unit,
+    onOpenVoiceAdd: (listId: String) -> Unit = {}
 ) {
     var rawText by remember { mutableStateOf("") }
     var selectedListId by remember {
@@ -550,6 +552,20 @@ fun QuickAddShoppingItemDialog(
                     value = rawText,
                     onValueChange = { rawText = it },
                     label = { Text("Item (e.g. 2L Milk, Woolies coffee)") },
+                    trailingIcon = {
+                        IconButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenVoiceAdd(selectedListId)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Voice quick-add",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Sentences,

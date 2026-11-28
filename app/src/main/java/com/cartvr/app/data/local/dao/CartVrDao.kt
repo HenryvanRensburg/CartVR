@@ -21,6 +21,9 @@ interface CartVrDao {
     @Query("SELECT * FROM shopping_lists WHERE deletedAt IS NULL ORDER BY name COLLATE NOCASE ASC")
     fun observeActiveLists(): Flow<List<ShoppingListEntity>>
 
+    @Query("SELECT * FROM shopping_lists WHERE deletedAt IS NULL ORDER BY name COLLATE NOCASE ASC")
+    suspend fun getActiveListsSnapshot(): List<ShoppingListEntity>
+
     @Query("SELECT * FROM shopping_lists WHERE id = :id LIMIT 1")
     suspend fun getListById(id: String): ShoppingListEntity?
 
@@ -69,6 +72,9 @@ interface CartVrDao {
     // --- Categories ---
     @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY sortOrder ASC, name ASC")
     fun observeActiveCategories(): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM categories WHERE deletedAt IS NULL ORDER BY sortOrder ASC, name ASC")
+    suspend fun getActiveCategoriesSnapshot(): List<CategoryEntity>
 
     @Query("SELECT * FROM categories WHERE syncStatus != '${SyncStatus.SYNCED}'")
     suspend fun getPendingCategories(): List<CategoryEntity>

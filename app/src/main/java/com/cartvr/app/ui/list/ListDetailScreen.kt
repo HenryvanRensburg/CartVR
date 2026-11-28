@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Reorder
@@ -113,6 +114,7 @@ fun ListDetailScreen(
     onBack: () -> Unit,
     onQuickAddItem: (name: String, quantity: String?, note: String?, categoryId: String?) -> Unit,
     onOpenScanBarcode: () -> Unit = {},
+    onOpenVoiceAdd: () -> Unit = {},
     onOpenLoyaltyWallet: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
     onToggleChecked: (ShoppingItemEntity) -> Unit,
@@ -403,6 +405,7 @@ fun ListDetailScreen(
                     extraNote = ""
                 },
                 onOpenScanBarcode = onOpenScanBarcode,
+                onOpenVoiceAdd = onOpenVoiceAdd,
                 onSubmit = { submitQuickAdd() }
             )
         },
@@ -645,6 +648,7 @@ private fun BottomQuickAddBar(
     suggestions: List<SuggestionCandidate>,
     onSuggestionClick: (SuggestionCandidate) -> Unit,
     onOpenScanBarcode: () -> Unit,
+    onOpenVoiceAdd: () -> Unit,
     onSubmit: () -> Unit
 ) {
     Surface(
@@ -745,6 +749,17 @@ private fun BottomQuickAddBar(
                     Icon(
                         imageVector = Icons.Rounded.QrCodeScanner,
                         contentDescription = "Scan barcode",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenVoiceAdd,
+                    modifier = Modifier.size(42.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = "Voice quick-add",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }

@@ -18,7 +18,9 @@ import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
+import com.cartvr.app.domain.ParsedItemInput
 import com.cartvr.app.domain.SmartItemParser
+import com.cartvr.app.domain.VoiceParsedItem
 import com.cartvr.app.data.notifications.ListSyncWorker
 import com.cartvr.app.data.notifications.LiveSyncService
 import com.cartvr.app.data.notifications.NotificationHelper
@@ -305,6 +307,15 @@ class CartVrViewModel(
     private val _scannedBarcodeResult = MutableStateFlow<BarcodeLookupResult?>(null)
     val scannedBarcodeResult: StateFlow<BarcodeLookupResult?> = _scannedBarcodeResult.asStateFlow()
 
+    private val _pendingSharedText = MutableStateFlow<String?>(null)
+    val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
+
+    private val _pendingQuickAddEvent = MutableStateFlow(false)
+    val pendingQuickAddEvent: StateFlow<Boolean> = _pendingQuickAddEvent.asStateFlow()
+
+    private val _pendingScannerListId = MutableStateFlow<String?>(null)
+    val pendingScannerListId: StateFlow<String?> = _pendingScannerListId.asStateFlow()
+
     private val _authLoading = MutableStateFlow(false)
     val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
 
@@ -576,6 +587,65 @@ class CartVrViewModel(
 
     fun consumePendingDashboardEvent() {
         _pendingDashboardEvent.value = false
+    }
+
+    fun handleIncomingSharedText(rawText: String) {
+        val cleaned = rawText.trim()
+        if (cleaned.isNotEmpty()) {
+            _pendingSharedText.value = cleaned
+        }
+    }
+
+    fun consumePendingSharedText() {
+        _pendingSharedText.value = null
+    }
+
+    fun openQuickAddFromWidget() {
+        _pendingQuickAddEvent.value = true
+    }
+
+    fun consumePendingQuickAddEvent() {
+        _pendingQuickAddEvent.value = false
+    }
+
+    fun openScannerFromWidget(listId: String) {
+        _pendingScannerListId.value = listId
+    }
+
+    fun consumePendingScannerListId() {
+        _pendingScannerListId.value = null
+    }
+
+    fun importSharedShoppingItems(listId: String, items: List<ParsedItemInput>) {
+        viewModelScope.launch {
+            val summary = repository.addImportedShoppingItems(listId, items)
+            _statusBanner.value = summary.formatMessage()
+        }
+    }
+
+    fun importSharedTasks(taskListId: String, parentTaskId: String?, titles: List<String>) {
+        viewModelScope.launch {
+            val count = repository.addImportedTasks(taskListId, parentTaskId, titles)
+            if (count > 0) {
+                val noun = if (parentTaskId != null) "subtask" else "task"
+                _statusBanner.value = "Added $count $noun${if (count == 1) "" else "s"}"
+            }
+        }
+    }
+
+    fun addVoiceShoppingItems(listId: String, items: List<VoiceParsedItem>) {
+        viewModelScope.launch {
+            val mapped = items.map {
+                ParsedItemInput(
+                    name = it.name,
+                    quantity = it.quantity,
+                    note = it.note,
+                    suggestedCategoryId = it.categoryId
+                )
+            }
+            val summary = repository.addImportedShoppingItems(listId, mapped)
+            _statusBanner.value = summary.formatMessage()
+        }
     }
 
     fun openTaskFromNotification(taskId: String) {

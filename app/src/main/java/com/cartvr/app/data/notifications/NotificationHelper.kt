@@ -41,6 +41,8 @@ object NotificationHelper {
     const val EXTRA_TASK_ID = "extra_task_id"
     const val EXTRA_EVENT_ID = "extra_event_id"
     const val EXTRA_EVENT_DATE = "extra_event_date"
+    const val EXTRA_OPEN_QUICK_ADD = "extra_open_quick_add"
+    const val EXTRA_OPEN_SCANNER_LIST_ID = "extra_open_scanner_list_id"
 
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
 

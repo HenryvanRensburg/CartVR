@@ -15,6 +15,7 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_MY_PACKAGE_REPLACED
         )
         if (intent.action !in validActions) return
@@ -39,6 +40,7 @@ class BootReceiver : BroadcastReceiver() {
                     organizerDao = app.database.organizerDao(),
                     prefs = app.preferences
                 )
+                com.cartvr.app.widget.WidgetUpdater.refreshAllNow(context)
             } finally {
                 pendingResult.finish()
             }

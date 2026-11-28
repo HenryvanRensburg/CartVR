@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import com.cartvr.app.data.preferences.ThemeMode
 
-private val LightColors = lightColorScheme(
+internal val LightColors = lightColorScheme(
     primary = LightPrimary,
     onPrimary = LightOnPrimary,
     primaryContainer = LightPrimaryContainer,
@@ -34,7 +34,7 @@ private val LightColors = lightColorScheme(
     error = StatusErrorRed
 )
 
-private val DarkColors = darkColorScheme(
+internal val DarkColors = darkColorScheme(
     primary = DarkPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,

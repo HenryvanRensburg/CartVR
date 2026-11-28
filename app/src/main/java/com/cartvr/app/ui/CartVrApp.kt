@@ -14,6 +14,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -60,6 +61,8 @@ import com.cartvr.app.ui.auth.AcceptInviteScreen
 import com.cartvr.app.ui.auth.LoginScreen
 import com.cartvr.app.ui.calendar.CalendarScreen
 import com.cartvr.app.ui.calendar.EventEditorSheet
+import com.cartvr.app.ui.capture.ShareImportSheet
+import com.cartvr.app.ui.capture.VoiceQuickAddSheet
 import com.cartvr.app.ui.components.CreateListSheet
 import com.cartvr.app.ui.components.JoinListDialog
 import com.cartvr.app.ui.components.ListVisuals
@@ -195,6 +198,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val scannedBarcodeResult by viewModel.scannedBarcodeResult.collectAsStateWithLifecycle()
     val keepScreenAwakeOnList by viewModel.keepScreenAwakeOnList.collectAsStateWithLifecycle()
     val keepScreenAwakeInLiveMode by viewModel.keepScreenAwakeInLiveMode.collectAsStateWithLifecycle()
+    val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
+    val pendingQuickAddEvent by viewModel.pendingQuickAddEvent.collectAsStateWithLifecycle()
+    val pendingScannerListId by viewModel.pendingScannerListId.collectAsStateWithLifecycle()
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -224,6 +230,8 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
 
     var showBarcodeScanner by remember { mutableStateOf(false) }
     var scannerTargetListId by remember { mutableStateOf<String?>(null) }
+    var showVoiceQuickAdd by remember { mutableStateOf(false) }
+    var voiceTargetListId by remember { mutableStateOf<String?>(null) }
 
     fun navigateToTopTab(tab: TopTab) {
         dashboardQuickAddExpanded = false
@@ -267,6 +275,21 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         if (!pendingDashboardEvent) return@LaunchedEffect
         viewModel.consumePendingDashboardEvent()
         navigateToTopTab(TopTab.DASHBOARD)
+    }
+
+    LaunchedEffect(pendingQuickAddEvent) {
+        if (!pendingQuickAddEvent) return@LaunchedEffect
+        viewModel.consumePendingQuickAddEvent()
+        navigateToTopTab(TopTab.DASHBOARD)
+        dashboardQuickAddExpanded = true
+    }
+
+    LaunchedEffect(pendingScannerListId) {
+        val targetListId = pendingScannerListId ?: return@LaunchedEffect
+        viewModel.consumePendingScannerListId()
+        scannerTargetListId = targetListId
+        viewModel.clearScannedBarcode()
+        showBarcodeScanner = true
     }
 
     LaunchedEffect(pendingNotificationTaskId, tasks) {
@@ -369,6 +392,38 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                                         }
                                     ) {
                                         Icon(Icons.Rounded.ShoppingCart, contentDescription = "Add shopping item")
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shadowElevation = 2.dp
+                                    ) {
+                                        Text(
+                                            text = "Voice Add",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    SmallFloatingActionButton(
+                                        onClick = {
+                                            dashboardQuickAddExpanded = false
+                                            if (lists.isNotEmpty()) {
+                                                voiceTargetListId = lists.firstOrNull { it.isShared }?.id
+                                                    ?: lists.firstOrNull()?.id
+                                                showVoiceQuickAdd = true
+                                            } else {
+                                                editingList = null
+                                                showListSheet = true
+                                            }
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.Mic, contentDescription = "Voice quick-add")
                                     }
                                 }
 
@@ -834,6 +889,10 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                             viewModel.clearScannedBarcode()
                             showBarcodeScanner = true
                         },
+                        onOpenVoiceAdd = {
+                            voiceTargetListId = list.id
+                            showVoiceQuickAdd = true
+                        },
                         onOpenLoyaltyWallet = { navController.navigate("loyalty_cards") },
                         onShowSnackbar = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                         onToggleChecked = { viewModel.toggleItemChecked(it) },
@@ -1032,6 +1091,41 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             onAdd = { listId, rawText ->
                 viewModel.quickAddShoppingItemFromDashboard(listId, rawText)
                 showQuickAddShoppingDialog = false
+            },
+            onOpenVoiceAdd = { selectedListId ->
+                voiceTargetListId = selectedListId
+                showVoiceQuickAdd = true
+            }
+        )
+    }
+
+    if (showVoiceQuickAdd && lists.isNotEmpty()) {
+        VoiceQuickAddSheet(
+            lists = lists,
+            initialListId = voiceTargetListId,
+            categories = categories,
+            history = history,
+            onDismiss = { showVoiceQuickAdd = false },
+            onConfirmItems = { listId, items ->
+                viewModel.addVoiceShoppingItems(listId, items)
+            }
+        )
+    }
+
+    pendingSharedText?.let { sharedText ->
+        ShareImportSheet(
+            sharedText = sharedText,
+            shoppingLists = lists,
+            categories = categories,
+            history = history,
+            taskLists = taskLists,
+            tasks = tasks,
+            onDismiss = { viewModel.consumePendingSharedText() },
+            onImportToShoppingList = { listId, items ->
+                viewModel.importSharedShoppingItems(listId, items)
+            },
+            onImportToTasks = { taskListId, parentTaskId, titles ->
+                viewModel.importSharedTasks(taskListId, parentTaskId, titles)
             }
         )
     }
