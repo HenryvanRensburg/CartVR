@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -62,6 +63,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cartvr.app.data.local.entity.CalendarEventEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
@@ -69,6 +72,7 @@ import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.sync.SyncState
 import com.cartvr.app.domain.CalendarEventOccurrence
 import com.cartvr.app.domain.CalendarRecurrence
+import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.ui.components.ListVisuals
 import com.cartvr.app.ui.components.SyncStatusPill
 import com.cartvr.app.ui.tasks.EmptyTasksCard
@@ -103,7 +107,10 @@ fun CalendarScreen(
     onSyncClick: () -> Unit,
     onEventClick: (CalendarEventEntity, LocalDate) -> Unit,
     onTaskClick: (TaskEntity) -> Unit,
-    onToggleTaskDone: (TaskEntity) -> Unit
+    onToggleTaskDone: (TaskEntity) -> Unit,
+    mealPlanEntries: List<MealPlanEntryEntity> = emptyList(),
+    recipes: List<RecipeEntity> = emptyList(),
+    onMealClick: (MealPlanEntryEntity) -> Unit = {}
 ) {
     val isCurrentlyDark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -113,6 +120,7 @@ fun CalendarScreen(
 
     var viewMode by rememberSaveable { mutableStateOf(CalendarViewMode.MONTH) }
     var showTasks by rememberSaveable { mutableStateOf(true) }
+    var showMeals by rememberSaveable { mutableStateOf(true) }
 
     val today = remember { LocalDate.now() }
     val selectedMonth = remember(selectedDate) { YearMonth.from(selectedDate) }
@@ -148,6 +156,18 @@ fun CalendarScreen(
 
     val folderMap = remember(taskLists) { taskLists.associateBy { it.id } }
     val subtasksByTask = remember(subtasks) { subtasks.groupBy { it.taskId } }
+    val recipeMap = remember(recipes) { recipes.associateBy { it.id } }
+    val mealsByDate = remember(mealPlanEntries, showMeals, rangeStart, rangeEnd) {
+        if (!showMeals) {
+            emptyMap()
+        } else {
+            mealPlanEntries.filter { entry ->
+                if (!entry.mealSlot.equals("dinner", ignoreCase = true)) return@filter false
+                val d = runCatching { LocalDate.parse(entry.planDate) }.getOrNull()
+                d != null && !d.isBefore(rangeStart) && !d.isAfter(rangeEnd)
+            }.groupBy { LocalDate.parse(it.planDate) }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Header
@@ -227,6 +247,15 @@ fun CalendarScreen(
                 label = { Text(if (showTasks) "Tasks shown" else "Tasks hidden") }
             )
 
+            FilterChip(
+                selected = showMeals,
+                onClick = { showMeals = !showMeals },
+                leadingIcon = {
+                    Icon(Icons.Rounded.Restaurant, contentDescription = null, modifier = Modifier.size(16.dp))
+                },
+                label = { Text(if (showMeals) "Meals" else "Meals off") }
+            )
+
             profiles.forEach { profile ->
                 val color = ListVisuals.parseColor(profile.accentColor)
                 Row(
@@ -272,6 +301,7 @@ fun CalendarScreen(
                 }
                 val dayEvents = occurrencesByDate[selectedDate].orEmpty()
                 val dayTasks = tasksByDate[selectedDate].orEmpty()
+                val dayMeals = mealsByDate[selectedDate].orEmpty()
 
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -335,6 +365,7 @@ fun CalendarScreen(
                                                 val dotColors = buildDotColorsForDay(
                                                     events = occurrencesByDate[date].orEmpty(),
                                                     tasks = tasksByDate[date].orEmpty(),
+                                                    meals = mealsByDate[date].orEmpty(),
                                                     profiles = profiles
                                                 )
 
@@ -374,7 +405,7 @@ fun CalendarScreen(
                         )
                     }
 
-                    if (dayEvents.isEmpty() && dayTasks.isEmpty()) {
+                    if (dayEvents.isEmpty() && dayTasks.isEmpty() && dayMeals.isEmpty()) {
                         item {
                             EmptyTasksCard(
                                 title = "Nothing scheduled",
@@ -382,6 +413,13 @@ fun CalendarScreen(
                             )
                         }
                     } else {
+                        items(dayMeals, key = { "meal_${it.id}" }) { meal ->
+                            CalendarMealCard(
+                                entry = meal,
+                                title = MealPlannerEngine.resolveMealTitle(meal, recipeMap),
+                                onClick = { onMealClick(meal) }
+                            )
+                        }
                         items(dayEvents, key = { "ev_${it.event.id}_${it.occurrenceDate}" }) { occ ->
                             CalendarEventCard(
                                 occurrence = occ,
@@ -446,6 +484,7 @@ fun CalendarScreen(
                                         val dotColors = buildDotColorsForDay(
                                             events = occurrencesByDate[date].orEmpty(),
                                             tasks = tasksByDate[date].orEmpty(),
+                                            meals = mealsByDate[date].orEmpty(),
                                             profiles = profiles
                                         )
                                         Column(
@@ -475,7 +514,8 @@ fun CalendarScreen(
                     weekDays.forEach { date ->
                         val dayEvents = occurrencesByDate[date].orEmpty()
                         val dayTasks = tasksByDate[date].orEmpty()
-                        if (dayEvents.isNotEmpty() || dayTasks.isNotEmpty() || date == selectedDate) {
+                        val dayMeals = mealsByDate[date].orEmpty()
+                        if (dayEvents.isNotEmpty() || dayTasks.isNotEmpty() || dayMeals.isNotEmpty() || date == selectedDate) {
                             item(key = "hdr_$date") {
                                 Text(
                                     text = formatDayHeading(date, today),
@@ -485,7 +525,7 @@ fun CalendarScreen(
                                     modifier = Modifier.padding(top = 4.dp)
                                 )
                             }
-                            if (dayEvents.isEmpty() && dayTasks.isEmpty()) {
+                            if (dayEvents.isEmpty() && dayTasks.isEmpty() && dayMeals.isEmpty()) {
                                 item(key = "empty_$date") {
                                     Text(
                                         text = "Nothing scheduled",
@@ -494,6 +534,13 @@ fun CalendarScreen(
                                     )
                                 }
                             } else {
+                                items(dayMeals, key = { "wk_meal_${it.id}" }) { meal ->
+                                    CalendarMealCard(
+                                        entry = meal,
+                                        title = MealPlannerEngine.resolveMealTitle(meal, recipeMap),
+                                        onClick = { onMealClick(meal) }
+                                    )
+                                }
                                 items(dayEvents, key = { "wk_ev_${it.event.id}_${it.occurrenceDate}" }) { occ ->
                                     CalendarEventCard(
                                         occurrence = occ,
@@ -518,8 +565,8 @@ fun CalendarScreen(
             }
 
             CalendarViewMode.AGENDA -> {
-                val agendaDates = remember(occurrencesByDate, tasksByDate, today) {
-                    (occurrencesByDate.keys + tasksByDate.keys + today).distinct().sorted()
+                val agendaDates = remember(occurrencesByDate, tasksByDate, mealsByDate, today) {
+                    (occurrencesByDate.keys + tasksByDate.keys + mealsByDate.keys + today).distinct().sorted()
                 }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
@@ -529,6 +576,7 @@ fun CalendarScreen(
                     agendaDates.forEach { date ->
                         val dayEvents = occurrencesByDate[date].orEmpty()
                         val dayTasks = tasksByDate[date].orEmpty()
+                        val dayMeals = mealsByDate[date].orEmpty()
                         item(key = "ag_hdr_$date") {
                             Text(
                                 text = formatDayHeading(date, today),
@@ -538,7 +586,7 @@ fun CalendarScreen(
                                 modifier = Modifier.padding(top = 6.dp)
                             )
                         }
-                        if (dayEvents.isEmpty() && dayTasks.isEmpty()) {
+                        if (dayEvents.isEmpty() && dayTasks.isEmpty() && dayMeals.isEmpty()) {
                             item(key = "ag_empty_$date") {
                                 EmptyTasksCard(
                                     title = "Free day today",
@@ -546,6 +594,13 @@ fun CalendarScreen(
                                 )
                             }
                         } else {
+                            items(dayMeals, key = { "ag_meal_${it.id}" }) { meal ->
+                                CalendarMealCard(
+                                    entry = meal,
+                                    title = MealPlannerEngine.resolveMealTitle(meal, recipeMap),
+                                    onClick = { onMealClick(meal) }
+                                )
+                            }
                             items(dayEvents, key = { "ag_ev_${it.event.id}_${it.occurrenceDate}" }) { occ ->
                                 CalendarEventCard(
                                     occurrence = occ,
@@ -752,13 +807,66 @@ fun CalendarEventCard(
     }
 }
 
+@Composable
+private fun CalendarMealCard(
+    entry: MealPlanEntryEntity,
+    title: String,
+    onClick: () -> Unit
+) {
+    val mealAccent = Color(0xFFF59E0B)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Restaurant,
+                contentDescription = null,
+                tint = mealAccent,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Dinner • $title",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                entry.notes?.takeIf { it.isNotBlank() }?.let { note ->
+                    Text(
+                        text = note,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun buildDotColorsForDay(
     events: List<CalendarEventOccurrence>,
     tasks: List<TaskEntity>,
+    meals: List<MealPlanEntryEntity>,
     profiles: List<HouseholdProfileEntity>
 ): List<Color> = buildList {
     events.forEach { add(CalendarVisuals.resolveEventColor(it.event, profiles)) }
     tasks.filter { it.status != "done" }.forEach { add(TaskVisuals.memberColor(it.assignedTo, profiles)) }
+    if (meals.isNotEmpty()) add(Color(0xFFF59E0B))
 }
 
 private fun formatDayHeading(date: LocalDate, today: LocalDate): String = when (date) {

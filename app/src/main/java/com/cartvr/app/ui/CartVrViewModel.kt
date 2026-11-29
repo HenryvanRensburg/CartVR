@@ -13,8 +13,11 @@ import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
+import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
@@ -22,6 +25,7 @@ import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
 import com.cartvr.app.domain.ParsedItemInput
+import com.cartvr.app.domain.RecipeIngredientDraft
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.VoiceParsedItem
 import com.cartvr.app.data.notifications.ListSyncWorker
@@ -254,6 +258,42 @@ class CartVrViewModel(
 
     val pantryItems: StateFlow<List<PantryItemEntity>> = combine(
         repository.pantryItems,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val recipes: StateFlow<List<RecipeEntity>> = combine(
+        repository.recipes,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val recipeIngredients: StateFlow<List<RecipeIngredientEntity>> = combine(
+        repository.recipeIngredients,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val mealPlanEntries: StateFlow<List<MealPlanEntryEntity>> = combine(
+        repository.mealPlanEntries,
         repository.sessionStatus
     ) { items, _ ->
         val uid = repository.currentUserId()
@@ -1157,6 +1197,91 @@ class CartVrViewModel(
                 is ItemMutationResult.DuplicateBlocked ->
                     _statusBanner.value = res.message
             }
+        }
+    }
+
+    // --- Family Recipe Vault & Weekly Meal Planner ---
+
+    fun saveRecipe(
+        existingId: String? = null,
+        title: String,
+        category: String,
+        tagsCsv: String,
+        servings: Int,
+        prepMinutes: Int,
+        cookMinutes: Int,
+        steps: List<String>,
+        notes: String?,
+        isShared: Boolean,
+        ingredients: List<RecipeIngredientDraft>,
+        onSaved: (RecipeEntity) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveRecipe(
+                existingId = existingId,
+                title = title,
+                category = category,
+                tagsCsv = tagsCsv,
+                servings = servings,
+                prepMinutes = prepMinutes,
+                cookMinutes = cookMinutes,
+                steps = steps,
+                notes = notes,
+                isShared = isShared,
+                ingredients = ingredients
+            )
+            if (saved != null) {
+                _statusBanner.value = "Saved recipe \"${saved.title}\""
+                onSaved(saved)
+            }
+        }
+    }
+
+    fun deleteRecipe(recipe: RecipeEntity) {
+        viewModelScope.launch {
+            repository.softDeleteRecipe(recipe)
+            _statusBanner.value = "Deleted \"${recipe.title}\""
+        }
+    }
+
+    fun saveMealPlanEntry(
+        existingId: String? = null,
+        planDate: String,
+        mealSlot: String,
+        recipeId: String?,
+        customTitle: String?,
+        servingsOverride: Int?,
+        notes: String?,
+        isShared: Boolean
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveMealPlanEntry(
+                existingId = existingId,
+                planDate = planDate,
+                mealSlot = mealSlot,
+                recipeId = recipeId,
+                customTitle = customTitle,
+                servingsOverride = servingsOverride,
+                notes = notes,
+                isShared = isShared
+            )
+            if (saved != null) {
+                _statusBanner.value = "Meal plan updated"
+            }
+        }
+    }
+
+    fun deleteMealPlanEntry(entry: MealPlanEntryEntity) {
+        viewModelScope.launch {
+            repository.softDeleteMealPlanEntry(entry)
+            _statusBanner.value = "Removed meal from plan"
+        }
+    }
+
+    fun sendMealIngredientsToShoppingList(listId: String, items: List<ParsedItemInput>) {
+        viewModelScope.launch {
+            val summary = repository.addImportedShoppingItems(listId, items)
+            _statusBanner.value = summary.formatMessage()
         }
     }
 

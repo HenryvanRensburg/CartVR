@@ -1,6 +1,7 @@
 package com.cartvr.app.ui.shopping
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -27,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SecondaryTabRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,29 +37,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
+import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.sync.SyncState
+import com.cartvr.app.domain.MealSlot
 import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.components.SyncStatusPill
 import com.cartvr.app.ui.dashboard.DashboardScreen
+import com.cartvr.app.ui.meals.MealsHubScreen
 import com.cartvr.app.ui.pantry.PantryScreen
 import com.cartvr.app.ui.regulars.RegularsScreen
+import java.time.LocalDate
 import java.time.YearMonth
 
 enum class ShoppingSubTab(val label: String) {
     LISTS("Lists"),
     REGULARS("Regulars"),
-    PANTRY("Pantry")
+    PANTRY("Pantry"),
+    MEALS("Meals")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -99,7 +110,16 @@ fun ShoppingHubScreen(
     onPantryAddManual: () -> Unit = {},
     onPantryEditItem: (PantryItemEntity) -> Unit = {},
     onPantryAdjustQuantity: (PantryItemEntity, Double) -> Unit = { _, _ -> },
-    onPantryAddToShoppingList: (PantryItemEntity) -> Unit = {}
+    onPantryAddToShoppingList: (PantryItemEntity) -> Unit = {},
+    recipes: List<RecipeEntity> = emptyList(),
+    recipeIngredients: List<RecipeIngredientEntity> = emptyList(),
+    mealPlanEntries: List<MealPlanEntryEntity> = emptyList(),
+    onOpenRecipe: (RecipeEntity) -> Unit = {},
+    onCreateRecipe: () -> Unit = {},
+    onPlanRecipe: (RecipeEntity) -> Unit = {},
+    onAddMealSlot: (LocalDate, MealSlot) -> Unit = { _, _ -> },
+    onEditMealSlot: (MealPlanEntryEntity) -> Unit = {},
+    onShopWeek: (LocalDate) -> Unit = {}
 ) {
     val isCurrentlyDark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -121,24 +141,33 @@ fun ShoppingHubScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp)
+            ) {
                 Text(
-                    text = "Hi, $displayName",
+                    text = "Shopping",
                     style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = when (selectedSubTab) {
                         ShoppingSubTab.LISTS -> "Your shopping lists"
                         ShoppingSubTab.REGULARS -> "Household regular staples"
                         ShoppingSubTab.PANTRY -> "Freezer & pantry inventory"
+                        ShoppingSubTab.MEALS -> "Weekly meals & family recipes"
                     },
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -147,36 +176,6 @@ fun ShoppingHubScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 SyncStatusPill(syncState = syncState, onClick = onSyncClick)
-                IconButton(onClick = onOpenBarcodeScanner) {
-                    Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
-                        contentDescription = "Scan barcode",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                IconButton(onClick = onOpenPasteImport) {
-                    Icon(
-                        imageVector = Icons.Rounded.ContentPaste,
-                        contentDescription = "Paste / Import list",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                IconButton(onClick = onOpenLoyaltyWallet) {
-                    Icon(
-                        imageVector = Icons.Rounded.CreditCard,
-                        contentDescription = "Loyalty Card Wallet",
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-                if (selectedSubTab == ShoppingSubTab.LISTS) {
-                    IconButton(onClick = onOpenJoinDialog) {
-                        Icon(
-                            imageVector = Icons.Rounded.GroupAdd,
-                            contentDescription = "Join shared list",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
                 IconButton(onClick = { onToggleTheme(isCurrentlyDark) }) {
                     Icon(
                         imageVector = if (isCurrentlyDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
@@ -184,6 +183,39 @@ fun ShoppingHubScreen(
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
+            }
+        }
+
+        // Quick-Tools Pill Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ShoppingQuickActionPill(
+                icon = Icons.Rounded.QrCodeScanner,
+                label = "Scan",
+                onClick = onOpenBarcodeScanner
+            )
+            ShoppingQuickActionPill(
+                icon = Icons.Rounded.ContentPaste,
+                label = "Import",
+                onClick = onOpenPasteImport
+            )
+            ShoppingQuickActionPill(
+                icon = Icons.Rounded.CreditCard,
+                label = "Cards",
+                onClick = onOpenLoyaltyWallet
+            )
+            if (selectedSubTab == ShoppingSubTab.LISTS) {
+                ShoppingQuickActionPill(
+                    icon = Icons.Rounded.GroupAdd,
+                    label = "Join",
+                    onClick = onOpenJoinDialog
+                )
             }
         }
 
@@ -314,6 +346,53 @@ fun ShoppingHubScreen(
                     onAddToShoppingList = onPantryAddToShoppingList
                 )
             }
+
+            ShoppingSubTab.MEALS -> {
+                MealsHubScreen(
+                    recipes = recipes,
+                    recipeIngredients = recipeIngredients,
+                    mealPlanEntries = mealPlanEntries,
+                    onOpenRecipe = onOpenRecipe,
+                    onCreateRecipe = onCreateRecipe,
+                    onPlanRecipe = onPlanRecipe,
+                    onAddMealSlot = onAddMealSlot,
+                    onEditMealSlot = onEditMealSlot,
+                    onShopWeek = onShopWeek
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShoppingQuickActionPill(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
         }
     }
 }

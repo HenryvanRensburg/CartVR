@@ -24,10 +24,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.AlertDialog
@@ -61,6 +63,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cartvr.app.data.local.entity.CalendarEventEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
@@ -68,6 +72,7 @@ import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.sync.SyncState
 import com.cartvr.app.domain.CalendarRecurrence
+import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.calendar.CalendarVisuals
 import com.cartvr.app.ui.components.ListVisuals
@@ -103,7 +108,11 @@ fun FamilyDashboardScreen(
     onToggleTaskDone: (TaskEntity) -> Unit,
     onOpenTask: (TaskEntity) -> Unit,
     onOpenCalendarTab: () -> Unit,
-    onOpenEvent: (CalendarEventEntity, LocalDate) -> Unit
+    onOpenEvent: (CalendarEventEntity, LocalDate) -> Unit,
+    mealPlanEntries: List<MealPlanEntryEntity> = emptyList(),
+    recipes: List<RecipeEntity> = emptyList(),
+    onOpenMealsTab: () -> Unit = {},
+    onOpenRecipe: (String) -> Unit = {}
 ) {
     val isCurrentlyDark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -138,6 +147,10 @@ fun FamilyDashboardScreen(
         allShoppingItems.filter { !it.isChecked }.groupBy { it.listId }.mapValues { it.value.size }
     }
     val totalToBuy = remember(remainingByList) { remainingByList.values.sum() }
+    val recipeMap = remember(recipes) { recipes.associateBy { it.id } }
+    val tonightDinner = remember(mealPlanEntries, todayStr) {
+        mealPlanEntries.firstOrNull { it.planDate == todayStr && it.mealSlot.equals("dinner", ignoreCase = true) }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -174,6 +187,67 @@ fun FamilyDashboardScreen(
                             imageVector = if (isCurrentlyDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                             contentDescription = "Toggle theme",
                             tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle Tonight's Dinner Snapshot (shown only when dinner is planned for today)
+        if (tonightDinner != null) {
+            item {
+                val dinnerTitle = MealPlannerEngine.resolveMealTitle(tonightDinner, recipeMap)
+                val linkedRecipeId = tonightDinner.recipeId?.takeIf { recipeMap.containsKey(it) }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            if (linkedRecipeId != null) onOpenRecipe(linkedRecipeId)
+                            else onOpenMealsTab()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Restaurant,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tonight's Dinner",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    text = dinnerTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

@@ -13,8 +13,11 @@ import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
+import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
@@ -45,9 +48,12 @@ import com.cartvr.app.data.remote.dto.ItemHistoryDto
 import com.cartvr.app.data.remote.dto.ItemPriceMemoryDto
 import com.cartvr.app.data.remote.dto.ListMemberDto
 import com.cartvr.app.data.remote.dto.LoyaltyCardDto
+import com.cartvr.app.data.remote.dto.MealPlanEntryDto
 import com.cartvr.app.data.remote.dto.PantryItemDto
 import com.cartvr.app.data.remote.dto.ProductBarcodeDto
 import com.cartvr.app.data.remote.dto.ProfileDto
+import com.cartvr.app.data.remote.dto.RecipeDto
+import com.cartvr.app.data.remote.dto.RecipeIngredientDto
 import com.cartvr.app.data.remote.dto.RegularItemDto
 import com.cartvr.app.data.remote.dto.ShoppingItemDto
 import com.cartvr.app.data.remote.dto.ShoppingListDto
@@ -57,7 +63,9 @@ import com.cartvr.app.data.remote.dto.TaskSubtaskDto
 import com.cartvr.app.data.remote.dto.toDto
 import com.cartvr.app.data.remote.dto.toEntity
 import com.cartvr.app.domain.CalendarRecurrence
+import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedItemInput
+import com.cartvr.app.domain.RecipeIngredientDraft
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.TaskRecurrence
 import com.cartvr.app.domain.ZarMoney
@@ -213,6 +221,9 @@ class CartVrRepository(
     val itemPriceMemory: Flow<List<ItemPriceMemoryEntity>> = kitchenDao.observeAllPriceMemory()
     val groceryTrips: Flow<List<GroceryTripEntity>> = kitchenDao.observeActiveGroceryTrips()
     val pantryItems: Flow<List<PantryItemEntity>> = kitchenDao.observeActivePantryItems()
+    val recipes: Flow<List<RecipeEntity>> = kitchenDao.observeActiveRecipes()
+    val recipeIngredients: Flow<List<RecipeIngredientEntity>> = kitchenDao.observeActiveRecipeIngredients()
+    val mealPlanEntries: Flow<List<MealPlanEntryEntity>> = kitchenDao.observeActiveMealPlanEntries()
     val monthlyGroceryBudget: Flow<Double?> = prefs.monthlyGroceryBudget
 
     fun observeListItems(listId: String): Flow<List<ShoppingItemEntity>> =
@@ -564,6 +575,24 @@ class CartVrRepository(
             supabase.postgrest["pantry_items"].upsert(pendingPantry.map { it.toDto() })
             kitchenDao.upsertPantryItems(pendingPantry.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
+
+        val pendingRecipes = kitchenDao.getPendingRecipes()
+        if (pendingRecipes.isNotEmpty()) {
+            supabase.postgrest["recipes"].upsert(pendingRecipes.map { it.toDto() })
+            kitchenDao.upsertRecipes(pendingRecipes.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
+
+        val pendingRecipeIngredients = kitchenDao.getPendingRecipeIngredients()
+        if (pendingRecipeIngredients.isNotEmpty()) {
+            supabase.postgrest["recipe_ingredients"].upsert(pendingRecipeIngredients.map { it.toDto() })
+            kitchenDao.upsertRecipeIngredients(pendingRecipeIngredients.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
+
+        val pendingMealPlans = kitchenDao.getPendingMealPlanEntries()
+        if (pendingMealPlans.isNotEmpty()) {
+            supabase.postgrest["meal_plan_entries"].upsert(pendingMealPlans.map { it.toDto() })
+            kitchenDao.upsertMealPlanEntries(pendingMealPlans.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
     }
 
     private suspend fun pullRemoteData(userId: String, householdId: String?) {
@@ -733,6 +762,42 @@ class CartVrRepository(
             kitchenDao.upsertPantryItems(remotePantry)
         }
 
+        val remoteRecipes = supabase.postgrest["recipes"]
+            .select()
+            .decodeList<RecipeDto>()
+            .map { it.toEntity() }
+        val activeRecipeIds = remoteRecipes.map { it.id }
+        if (activeRecipeIds.isEmpty()) {
+            kitchenDao.pruneAllSyncedRecipes()
+        } else {
+            kitchenDao.pruneSyncedRecipesNotIn(activeRecipeIds)
+            kitchenDao.upsertRecipes(remoteRecipes)
+        }
+
+        val remoteIngredients = supabase.postgrest["recipe_ingredients"]
+            .select()
+            .decodeList<RecipeIngredientDto>()
+            .map { it.toEntity() }
+        val activeIngredientIds = remoteIngredients.map { it.id }
+        if (activeIngredientIds.isEmpty()) {
+            kitchenDao.pruneAllSyncedRecipeIngredients()
+        } else {
+            kitchenDao.pruneSyncedRecipeIngredientsNotIn(activeIngredientIds)
+            kitchenDao.upsertRecipeIngredients(remoteIngredients)
+        }
+
+        val remoteMealPlans = supabase.postgrest["meal_plan_entries"]
+            .select()
+            .decodeList<MealPlanEntryDto>()
+            .map { it.toEntity() }
+        val activeMealPlanIds = remoteMealPlans.map { it.id }
+        if (activeMealPlanIds.isEmpty()) {
+            kitchenDao.pruneAllSyncedMealPlanEntries()
+        } else {
+            kitchenDao.pruneSyncedMealPlanEntriesNotIn(activeMealPlanIds)
+            kitchenDao.upsertMealPlanEntries(remoteMealPlans)
+        }
+
         rescheduleRemindersAsync()
     }
 
@@ -797,6 +862,15 @@ class CartVrRepository(
             val pantryItemChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                 table = "pantry_items"
             }
+            val recipeChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "recipes"
+            }
+            val recipeIngredientChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "recipe_ingredients"
+            }
+            val mealPlanChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "meal_plan_entries"
+            }
 
             realtimeJob?.cancel()
             realtimeJob = scope.launch {
@@ -844,6 +918,15 @@ class CartVrRepository(
                 }
                 launch {
                     pantryItemChanges.collect { action -> handlePantryItemRealtime(action) }
+                }
+                launch {
+                    recipeChanges.collect { action -> handleRecipeRealtime(action) }
+                }
+                launch {
+                    recipeIngredientChanges.collect { action -> handleRecipeIngredientRealtime(action) }
+                }
+                launch {
+                    mealPlanChanges.collect { action -> handleMealPlanRealtime(action) }
                 }
             }
 
@@ -1319,6 +1402,77 @@ class CartVrRepository(
             is PostgresAction.Delete -> {
                 val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
                 kitchenDao.hardDeletePantryItem(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleRecipeRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<RecipeDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<RecipeDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    kitchenDao.deleteIngredientsByRecipeId(dto.id)
+                    kitchenDao.hardDeleteRecipe(dto.id)
+                } else {
+                    kitchenDao.upsertRecipe(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                kitchenDao.deleteIngredientsByRecipeId(id)
+                kitchenDao.hardDeleteRecipe(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleRecipeIngredientRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<RecipeIngredientDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<RecipeIngredientDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    kitchenDao.hardDeleteRecipeIngredient(dto.id)
+                } else {
+                    kitchenDao.upsertRecipeIngredient(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                kitchenDao.hardDeleteRecipeIngredient(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleMealPlanRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<MealPlanEntryDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<MealPlanEntryDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    kitchenDao.hardDeleteMealPlanEntry(dto.id)
+                } else {
+                    kitchenDao.upsertMealPlanEntry(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                kitchenDao.hardDeleteMealPlanEntry(id)
             }
             else -> Unit
         }
@@ -3068,5 +3222,238 @@ class CartVrRepository(
             note = null,
             saveAsRegular = false
         )
+    }
+
+    // --- Family Recipe Vault & Weekly Meal Planner ---
+
+    suspend fun saveRecipe(
+        existingId: String? = null,
+        title: String,
+        category: String,
+        tagsCsv: String,
+        servings: Int,
+        prepMinutes: Int,
+        cookMinutes: Int,
+        steps: List<String>,
+        notes: String?,
+        isShared: Boolean,
+        ingredients: List<RecipeIngredientDraft>
+    ): RecipeEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanTitle = normalizeName(title)
+        if (cleanTitle.isEmpty()) return null
+        val now = Instant.now().toString()
+        val existing = existingId?.let { kitchenDao.getRecipeById(it) }
+        val stepsJson = MealPlannerEngine.encodeStepsJson(steps)
+        val cleanCategory = category.trim().ifBlank { "Quick Weeknight" }
+        val cleanTags = tagsCsv.trim()
+        val cleanServings = servings.coerceIn(1, 50)
+        val cleanPrep = prepMinutes.coerceAtLeast(0)
+        val cleanCook = cookMinutes.coerceAtLeast(0)
+        val cleanNotes = notes?.trim()?.ifBlank { null }
+
+        val saved = if (existing != null) {
+            existing.copy(
+                title = cleanTitle,
+                category = cleanCategory,
+                tagsCsv = cleanTags,
+                servings = cleanServings,
+                prepMinutes = cleanPrep,
+                cookMinutes = cleanCook,
+                stepsJson = stepsJson,
+                notes = cleanNotes,
+                isShared = isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            RecipeEntity(
+                id = UUID.randomUUID().toString(),
+                householdId = householdId,
+                ownerId = userId,
+                title = cleanTitle,
+                category = cleanCategory,
+                tagsCsv = cleanTags,
+                servings = cleanServings,
+                prepMinutes = cleanPrep,
+                cookMinutes = cleanCook,
+                stepsJson = stepsJson,
+                notes = cleanNotes,
+                isShared = isShared,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        kitchenDao.upsertRecipe(saved)
+        if (existing != null && existing.isShared != isShared) {
+            kitchenDao.updateIngredientsSharedForRecipe(saved.id, isShared, now)
+        }
+
+        val existingIngredients = kitchenDao.getActiveIngredientsForRecipe(saved.id)
+        val validDrafts = ingredients.mapNotNull { draft ->
+            val cleanIngName = normalizeName(draft.name)
+            if (cleanIngName.isEmpty()) null else draft.copy(name = cleanIngName)
+        }
+        val keptIds = validDrafts.mapNotNull { it.id }.toSet()
+
+        val deletedIngredients = existingIngredients
+            .filter { it.id !in keptIds }
+            .map {
+                it.copy(
+                    updatedAt = now,
+                    deletedAt = now,
+                    syncStatus = SyncStatus.PENDING_UPSERT
+                )
+            }
+        if (deletedIngredients.isNotEmpty()) {
+            kitchenDao.upsertRecipeIngredients(deletedIngredients)
+        }
+
+        val existingMap = existingIngredients.associateBy { it.id }
+        val upsertedIngredients = validDrafts.mapIndexed { idx, draft ->
+            val prev = draft.id?.let { existingMap[it] }
+            val qty = draft.quantity?.takeIf { it.isFinite() && it > 0.0 }?.let { ZarMoney.roundQty(it) }
+            val unit = draft.unit?.trim()?.ifBlank { null }
+            val qtyText = draft.quantityText?.trim()?.ifBlank { null }
+                ?: MealPlannerEngine.formatQuantity(qty, unit, null)
+            RecipeIngredientEntity(
+                id = prev?.id ?: draft.id ?: UUID.randomUUID().toString(),
+                recipeId = saved.id,
+                householdId = householdId,
+                ownerId = prev?.ownerId ?: saved.ownerId,
+                name = draft.name,
+                quantity = qty,
+                unit = unit,
+                quantityText = qtyText,
+                categoryName = draft.categoryName?.trim()?.ifBlank { null },
+                sortOrder = idx,
+                isShared = saved.isShared,
+                createdAt = prev?.createdAt ?: now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+        if (upsertedIngredients.isNotEmpty()) {
+            kitchenDao.upsertRecipeIngredients(upsertedIngredients)
+        }
+
+        scope.launch { syncAll() }
+        return saved
+    }
+
+    suspend fun softDeleteRecipe(recipe: RecipeEntity) {
+        val now = Instant.now().toString()
+        val ingredients = kitchenDao.getActiveIngredientsForRecipe(recipe.id)
+        if (ingredients.isNotEmpty()) {
+            kitchenDao.upsertRecipeIngredients(
+                ingredients.map {
+                    it.copy(
+                        updatedAt = now,
+                        deletedAt = now,
+                        syncStatus = SyncStatus.PENDING_UPSERT
+                    )
+                }
+            )
+        }
+        kitchenDao.upsertRecipe(
+            recipe.copy(
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun saveMealPlanEntry(
+        existingId: String? = null,
+        planDate: String,
+        mealSlot: String,
+        recipeId: String?,
+        customTitle: String?,
+        servingsOverride: Int?,
+        notes: String?,
+        isShared: Boolean
+    ): MealPlanEntryEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanRecipeId = recipeId?.trim()?.ifBlank { null }
+        val cleanCustomTitle = customTitle?.trim()?.ifBlank { null }
+        if (cleanRecipeId == null && cleanCustomTitle == null) return null
+
+        val cleanDate = planDate.trim().ifBlank { LocalDate.now().toString() }
+        val cleanSlot = mealSlot.trim().lowercase().ifBlank { "dinner" }
+        val cleanServings = servingsOverride?.takeIf { it > 0 }
+        val cleanNotes = notes?.trim()?.ifBlank { null }
+        val now = Instant.now().toString()
+        val existing = existingId?.let { id ->
+            kitchenDao.observeActiveMealPlanEntries().first().firstOrNull { it.id == id }
+        }
+
+        val entry = if (existing != null) {
+            existing.copy(
+                planDate = cleanDate,
+                mealSlot = cleanSlot,
+                recipeId = cleanRecipeId,
+                customTitle = cleanCustomTitle,
+                servingsOverride = cleanServings,
+                notes = cleanNotes,
+                isShared = isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            MealPlanEntryEntity(
+                id = UUID.randomUUID().toString(),
+                householdId = householdId,
+                ownerId = userId,
+                planDate = cleanDate,
+                mealSlot = cleanSlot,
+                recipeId = cleanRecipeId,
+                customTitle = cleanCustomTitle,
+                servingsOverride = cleanServings,
+                notes = cleanNotes,
+                isShared = isShared,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        kitchenDao.upsertMealPlanEntry(entry)
+        scope.launch { syncAll() }
+        return entry
+    }
+
+    suspend fun softDeleteMealPlanEntry(entry: MealPlanEntryEntity) {
+        val now = Instant.now().toString()
+        kitchenDao.upsertMealPlanEntry(
+            entry.copy(
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
     }
 }

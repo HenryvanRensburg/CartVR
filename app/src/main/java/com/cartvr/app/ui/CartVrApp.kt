@@ -57,10 +57,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.cartvr.app.data.local.entity.CalendarEventEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
+import com.cartvr.app.domain.MealSlot
 import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.auth.AcceptInviteScreen
 import com.cartvr.app.ui.auth.LoginScreen
@@ -80,6 +83,10 @@ import com.cartvr.app.ui.home.FamilyDashboardScreen
 import com.cartvr.app.ui.home.QuickAddShoppingItemDialog
 import com.cartvr.app.ui.list.ListDetailScreen
 import com.cartvr.app.ui.loyalty.LoyaltyWalletScreen
+import com.cartvr.app.ui.meals.MealPlanSlotSheet
+import com.cartvr.app.ui.meals.RecipeDetailScreen
+import com.cartvr.app.ui.meals.RecipeEditorSheet
+import com.cartvr.app.ui.meals.SendIngredientsSheet
 import com.cartvr.app.ui.pantry.AddEditPantryItemSheet
 import com.cartvr.app.ui.pantry.isLowOrEmpty
 import com.cartvr.app.ui.scanner.BarcodeScannerDialog
@@ -219,6 +226,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val monthlyGroceryBudget by viewModel.monthlyGroceryBudget.collectAsStateWithLifecycle()
     val groceryTrips by viewModel.groceryTrips.collectAsStateWithLifecycle()
     val pantryItems by viewModel.pantryItems.collectAsStateWithLifecycle()
+    val recipes by viewModel.recipes.collectAsStateWithLifecycle()
+    val recipeIngredients by viewModel.recipeIngredients.collectAsStateWithLifecycle()
+    val mealPlanEntries by viewModel.mealPlanEntries.collectAsStateWithLifecycle()
     val actionableBanner by viewModel.actionableBanner.collectAsStateWithLifecycle()
     val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
     val pendingQuickAddEvent by viewModel.pendingQuickAddEvent.collectAsStateWithLifecycle()
@@ -268,6 +278,21 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     var editingPantryItem by remember { mutableStateOf<PantryItemEntity?>(null) }
     var pantryPrefilledName by remember { mutableStateOf("") }
     var pantryPrefilledBarcode by remember { mutableStateOf<String?>(null) }
+
+    var showRecipeEditorSheet by remember { mutableStateOf(false) }
+    var editingRecipe by remember { mutableStateOf<RecipeEntity?>(null) }
+
+    var showMealPlanSlotSheet by remember { mutableStateOf(false) }
+    var editingMealEntry by remember { mutableStateOf<MealPlanEntryEntity?>(null) }
+    var mealPlanInitialDate by remember { mutableStateOf(LocalDate.now()) }
+    var mealPlanInitialSlot by remember { mutableStateOf(MealSlot.DINNER) }
+    var mealPlanPreselectedRecipeId by remember { mutableStateOf<String?>(null) }
+    var mealPlanPreselectedServings by remember { mutableStateOf<Int?>(null) }
+
+    var showSendIngredientsSheet by remember { mutableStateOf(false) }
+    var sendIngredientsRecipe by remember { mutableStateOf<RecipeEntity?>(null) }
+    var sendIngredientsServings by remember { mutableStateOf<Int?>(null) }
+    var sendIngredientsWeekStart by remember { mutableStateOf<LocalDate?>(null) }
 
     fun triggerPasteImport(preferredListId: String? = null) {
         shareImportInitialListId = preferredListId
@@ -669,6 +694,15 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         editingEvent = event
                         editingEventOccurrenceDate = occDate
                         showEventSheet = true
+                    },
+                    mealPlanEntries = mealPlanEntries,
+                    recipes = recipes,
+                    onOpenMealsTab = {
+                        selectedShoppingSubTab = ShoppingSubTab.MEALS
+                        navigateToTopTab(TopTab.SHOPPING)
+                    },
+                    onOpenRecipe = { recipeId ->
+                        navController.navigate("recipe/$recipeId")
                     }
                 )
             }
@@ -753,6 +787,46 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onPantryAddToShoppingList = { item ->
                         viewModel.addPantryItemToShoppingList(item)
+                    },
+                    recipes = recipes,
+                    recipeIngredients = recipeIngredients,
+                    mealPlanEntries = mealPlanEntries,
+                    onOpenRecipe = { recipe ->
+                        navController.navigate("recipe/${recipe.id}")
+                    },
+                    onCreateRecipe = {
+                        editingRecipe = null
+                        showRecipeEditorSheet = true
+                    },
+                    onPlanRecipe = { recipe ->
+                        editingMealEntry = null
+                        mealPlanInitialDate = LocalDate.now()
+                        mealPlanInitialSlot = MealSlot.DINNER
+                        mealPlanPreselectedRecipeId = recipe.id
+                        mealPlanPreselectedServings = recipe.servings
+                        showMealPlanSlotSheet = true
+                    },
+                    onAddMealSlot = { date, slot ->
+                        editingMealEntry = null
+                        mealPlanInitialDate = date
+                        mealPlanInitialSlot = slot
+                        mealPlanPreselectedRecipeId = null
+                        mealPlanPreselectedServings = null
+                        showMealPlanSlotSheet = true
+                    },
+                    onEditMealSlot = { entry ->
+                        editingMealEntry = entry
+                        mealPlanInitialDate = runCatching { LocalDate.parse(entry.planDate) }.getOrDefault(LocalDate.now())
+                        mealPlanInitialSlot = MealSlot.fromKey(entry.mealSlot)
+                        mealPlanPreselectedRecipeId = entry.recipeId
+                        mealPlanPreselectedServings = entry.servingsOverride
+                        showMealPlanSlotSheet = true
+                    },
+                    onShopWeek = { weekStart ->
+                        sendIngredientsRecipe = null
+                        sendIngredientsServings = null
+                        sendIngredientsWeekStart = weekStart
+                        showSendIngredientsSheet = true
                     }
                 )
             }
@@ -869,6 +943,21 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onToggleTaskDone = { task ->
                         viewModel.setTaskStatus(task, if (task.status == "done") "todo" else "done")
+                    },
+                    mealPlanEntries = mealPlanEntries,
+                    recipes = recipes,
+                    onMealClick = { entry ->
+                        val linkedId = entry.recipeId?.takeIf { id -> recipes.any { it.id == id } }
+                        if (linkedId != null) {
+                            navController.navigate("recipe/$linkedId")
+                        } else {
+                            editingMealEntry = entry
+                            mealPlanInitialDate = runCatching { LocalDate.parse(entry.planDate) }.getOrDefault(LocalDate.now())
+                            mealPlanInitialSlot = MealSlot.fromKey(entry.mealSlot)
+                            mealPlanPreselectedRecipeId = entry.recipeId
+                            mealPlanPreselectedServings = entry.servingsOverride
+                            showMealPlanSlotSheet = true
+                        }
                     }
                 )
             }
@@ -951,6 +1040,45 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onDeleteTrip = { trip -> viewModel.deleteGroceryTrip(trip) }
                 )
+            }
+
+            composable(
+                route = "recipe/{recipeId}",
+                arguments = listOf(navArgument("recipeId") { type = NavType.StringType })
+            ) { entry ->
+                val recipeId = entry.arguments?.getString("recipeId") ?: return@composable
+                val recipe = recipes.firstOrNull { it.id == recipeId }
+                if (recipe != null) {
+                    val ingList = recipeIngredients.filter { it.recipeId == recipe.id }
+                    RecipeDetailScreen(
+                        recipe = recipe,
+                        ingredients = ingList,
+                        pantryItems = pantryItems,
+                        onBack = { navController.popBackStack() },
+                        onEdit = {
+                            editingRecipe = recipe
+                            showRecipeEditorSheet = true
+                        },
+                        onDelete = {
+                            viewModel.deleteRecipe(recipe)
+                            navController.popBackStack()
+                        },
+                        onPlanMeal = { rec, chosenServings ->
+                            editingMealEntry = null
+                            mealPlanInitialDate = LocalDate.now()
+                            mealPlanInitialSlot = MealSlot.DINNER
+                            mealPlanPreselectedRecipeId = rec.id
+                            mealPlanPreselectedServings = chosenServings
+                            showMealPlanSlotSheet = true
+                        },
+                        onSendMissingToList = { rec, chosenServings ->
+                            sendIngredientsRecipe = rec
+                            sendIngredientsServings = chosenServings
+                            sendIngredientsWeekStart = null
+                            showSendIngredientsSheet = true
+                        }
+                    )
+                }
             }
 
             composable("loyalty_cards") {
@@ -1429,6 +1557,111 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                 viewModel.deletePantryItem(toDelete)
                 showPantrySheet = false
                 editingPantryItem = null
+            }
+        )
+    }
+
+    if (showRecipeEditorSheet) {
+        val editIngs = editingRecipe?.let { rec ->
+            recipeIngredients.filter { it.recipeId == rec.id }
+        }.orEmpty()
+        RecipeEditorSheet(
+            initialRecipe = editingRecipe,
+            initialIngredients = editIngs,
+            categories = categories,
+            onDismiss = {
+                showRecipeEditorSheet = false
+                editingRecipe = null
+            },
+            onSave = { title, cat, tagsCsv, servings, prepMin, cookMin, steps, notes, isShared, ings ->
+                val wasCreating = editingRecipe == null
+                viewModel.saveRecipe(
+                    existingId = editingRecipe?.id,
+                    title = title,
+                    category = cat,
+                    tagsCsv = tagsCsv,
+                    servings = servings,
+                    prepMinutes = prepMin,
+                    cookMinutes = cookMin,
+                    steps = steps,
+                    notes = notes,
+                    isShared = isShared,
+                    ingredients = ings
+                ) { saved ->
+                    if (wasCreating) {
+                        navController.navigate("recipe/${saved.id}")
+                    }
+                }
+                showRecipeEditorSheet = false
+                editingRecipe = null
+            }
+        )
+    }
+
+    if (showMealPlanSlotSheet) {
+        MealPlanSlotSheet(
+            initialEntry = editingMealEntry,
+            initialDate = mealPlanInitialDate,
+            initialSlot = mealPlanInitialSlot,
+            preselectedRecipeId = mealPlanPreselectedRecipeId,
+            preselectedServings = mealPlanPreselectedServings,
+            recipes = recipes,
+            onDismiss = {
+                showMealPlanSlotSheet = false
+                editingMealEntry = null
+                mealPlanPreselectedRecipeId = null
+                mealPlanPreselectedServings = null
+            },
+            onSave = { planDate, slotKey, recId, customTitle, servingsOv, notes, isShared ->
+                viewModel.saveMealPlanEntry(
+                    existingId = editingMealEntry?.id,
+                    planDate = planDate,
+                    mealSlot = slotKey,
+                    recipeId = recId,
+                    customTitle = customTitle,
+                    servingsOverride = servingsOv,
+                    notes = notes,
+                    isShared = isShared
+                )
+                showMealPlanSlotSheet = false
+                editingMealEntry = null
+                mealPlanPreselectedRecipeId = null
+                mealPlanPreselectedServings = null
+            },
+            onDelete = { toDelete ->
+                viewModel.deleteMealPlanEntry(toDelete)
+                showMealPlanSlotSheet = false
+                editingMealEntry = null
+                mealPlanPreselectedRecipeId = null
+                mealPlanPreselectedServings = null
+            }
+        )
+    }
+
+    if (showSendIngredientsSheet) {
+        SendIngredientsSheet(
+            singleRecipe = sendIngredientsRecipe,
+            singleRecipeServings = sendIngredientsServings,
+            weekStart = sendIngredientsWeekStart,
+            recipes = recipes,
+            recipeIngredients = recipeIngredients,
+            mealPlanEntries = mealPlanEntries,
+            pantryItems = pantryItems,
+            lists = lists,
+            categories = categories,
+            itemHistory = history,
+            onDismiss = {
+                showSendIngredientsSheet = false
+                sendIngredientsRecipe = null
+                sendIngredientsServings = null
+                sendIngredientsWeekStart = null
+            },
+            onConfirmSend = { listId, items ->
+                viewModel.sendMealIngredientsToShoppingList(listId, items)
+                showSendIngredientsSheet = false
+                sendIngredientsRecipe = null
+                sendIngredientsServings = null
+                sendIngredientsWeekStart = null
             }
         )
     }
