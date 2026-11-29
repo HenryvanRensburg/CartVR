@@ -102,6 +102,7 @@ fun SettingsScreen(
     notifySharedCalendar: Boolean,
     keepScreenAwakeOnList: Boolean,
     keepScreenAwakeInLiveMode: Boolean,
+    showItemPrices: Boolean,
     onThemeSelected: (ThemeMode) -> Unit,
     onAccentColorSelected: (String) -> Unit,
     onNotificationsEnabledChanged: (Boolean) -> Unit,
@@ -117,6 +118,7 @@ fun SettingsScreen(
     onNotifySharedCalendarChanged: (Boolean) -> Unit,
     onKeepScreenAwakeOnListChanged: (Boolean) -> Unit,
     onKeepScreenAwakeInLiveModeChanged: (Boolean) -> Unit,
+    onShowItemPricesChanged: (Boolean) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onOpenBatteryOptimizationSettings: () -> Unit,
     onManageFamily: () -> Unit,
@@ -569,6 +571,28 @@ fun SettingsScreen(
                         Switch(
                             checked = keepScreenAwakeInLiveMode,
                             onCheckedChange = onKeepScreenAwakeInLiveModeChanged
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Show Item Prices & Trolley Total",
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                text = "Display optional Rand (R) item prices, trolley totals, and monthly spend cards.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = showItemPrices,
+                            onCheckedChange = onShowItemPricesChanged
                         )
                     }
                 }

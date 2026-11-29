@@ -50,6 +50,7 @@ class CartVRApplication : Application() {
             dao = database.cartVrDao(),
             organizerDao = database.organizerDao(),
             storeDao = database.storeDao(),
+            kitchenDao = database.kitchenDao(),
             prefs = preferences,
             networkMonitor = networkMonitor,
             notificationBundler = notificationBundler,

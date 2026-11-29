@@ -7,15 +7,22 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.cartvr.app.data.local.dao.CartVrDao
+import com.cartvr.app.data.local.dao.KitchenDao
 import com.cartvr.app.data.local.dao.OrganizerDao
 import com.cartvr.app.data.local.dao.StoreDao
 import com.cartvr.app.data.local.entity.CalendarEventEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
+import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
+import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
+import com.cartvr.app.data.local.entity.MealPlanEntryEntity
+import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
+import com.cartvr.app.data.local.entity.RecipeEntity
+import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
@@ -37,15 +44,22 @@ import com.cartvr.app.data.local.entity.TaskSubtaskEntity
         TaskSubtaskEntity::class,
         CalendarEventEntity::class,
         ProductBarcodeEntity::class,
-        LoyaltyCardEntity::class
+        LoyaltyCardEntity::class,
+        ItemPriceMemoryEntity::class,
+        GroceryTripEntity::class,
+        PantryItemEntity::class,
+        RecipeEntity::class,
+        RecipeIngredientEntity::class,
+        MealPlanEntryEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class CartVrDatabase : RoomDatabase() {
     abstract fun cartVrDao(): CartVrDao
     abstract fun organizerDao(): OrganizerDao
     abstract fun storeDao(): StoreDao
+    abstract fun kitchenDao(): KitchenDao
 
     companion object {
         @Volatile
@@ -233,6 +247,156 @@ abstract class CartVrDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `product_barcodes` ADD COLUMN `lastPrice` REAL")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `item_price_memory` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `normalizedName` TEXT NOT NULL,
+                        `listKey` TEXT NOT NULL,
+                        `lastPrice` REAL NOT NULL,
+                        `updatedBy` TEXT,
+                        `updatedAt` TEXT NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_item_price_memory_householdId_normalizedName_listKey` ON `item_price_memory` (`householdId`, `normalizedName`, `listKey`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `grocery_trips` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `listId` TEXT,
+                        `storeName` TEXT NOT NULL,
+                        `totalAmount` REAL NOT NULL,
+                        `itemCount` INTEGER NOT NULL,
+                        `tripDate` TEXT NOT NULL,
+                        `notes` TEXT,
+                        `isShared` INTEGER NOT NULL,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_grocery_trips_householdId` ON `grocery_trips` (`householdId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_grocery_trips_tripDate` ON `grocery_trips` (`tripDate`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pantry_items` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `storageArea` TEXT NOT NULL,
+                        `quantity` REAL NOT NULL,
+                        `unit` TEXT,
+                        `lowStockThreshold` REAL,
+                        `expiryDate` TEXT,
+                        `barcode` TEXT,
+                        `defaultListId` TEXT,
+                        `notes` TEXT,
+                        `isShared` INTEGER NOT NULL,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pantry_items_householdId` ON `pantry_items` (`householdId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pantry_items_barcode` ON `pantry_items` (`barcode`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recipes` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `tagsCsv` TEXT NOT NULL,
+                        `servings` INTEGER NOT NULL,
+                        `prepMinutes` INTEGER NOT NULL,
+                        `cookMinutes` INTEGER NOT NULL,
+                        `stepsJson` TEXT NOT NULL,
+                        `notes` TEXT,
+                        `isShared` INTEGER NOT NULL,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recipes_householdId` ON `recipes` (`householdId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recipe_ingredients` (
+                        `id` TEXT NOT NULL,
+                        `recipeId` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `quantity` REAL,
+                        `unit` TEXT,
+                        `quantityText` TEXT,
+                        `categoryName` TEXT,
+                        `sortOrder` INTEGER NOT NULL,
+                        `isShared` INTEGER NOT NULL,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_recipe_ingredients_recipeId` ON `recipe_ingredients` (`recipeId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `meal_plan_entries` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `planDate` TEXT NOT NULL,
+                        `mealSlot` TEXT NOT NULL,
+                        `recipeId` TEXT,
+                        `customTitle` TEXT,
+                        `servingsOverride` INTEGER,
+                        `notes` TEXT,
+                        `isShared` INTEGER NOT NULL,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_meal_plan_entries_householdId` ON `meal_plan_entries` (`householdId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_meal_plan_entries_planDate` ON `meal_plan_entries` (`planDate`)")
+            }
+        }
+
         fun getInstance(context: Context): CartVrDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -240,7 +404,7 @@ abstract class CartVrDatabase : RoomDatabase() {
                     CartVrDatabase::class.java,
                     "cartvr.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

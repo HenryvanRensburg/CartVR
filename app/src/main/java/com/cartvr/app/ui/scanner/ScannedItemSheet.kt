@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -40,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
@@ -47,6 +49,7 @@ import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.sync.BarcodeLookupResult
 import com.cartvr.app.data.sync.BarcodeLookupSource
 import com.cartvr.app.domain.SmartItemParser
+import com.cartvr.app.domain.ZarMoney
 
 /**
  * Confirmation and quick-edit sheet displayed after scanning a product barcode.
@@ -64,6 +67,7 @@ fun ScannedItemSheet(
     history: List<ItemHistoryEntity>,
     isAdmin: Boolean,
     showListSelector: Boolean,
+    showPriceField: Boolean = true,
     onDismiss: () -> Unit,
     onConfirm: (
         barcode: String,
@@ -74,12 +78,16 @@ fun ScannedItemSheet(
         source: String,
         listId: String,
         saveAsRegular: Boolean,
+        estimatedPrice: Double?,
         scanNext: Boolean
     ) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var name by remember(lookupResult.barcode) { mutableStateOf(lookupResult.suggestedName) }
     var quantity by remember(lookupResult.barcode) { mutableStateOf(lookupResult.suggestedQuantity.orEmpty()) }
+    var priceText by remember(lookupResult.barcode) {
+        mutableStateOf(ZarMoney.formatInput(lookupResult.suggestedPrice))
+    }
     var selectedCategoryId by remember(lookupResult.barcode) {
         mutableStateOf(lookupResult.suggestedCategoryId)
     }
@@ -195,14 +203,30 @@ fun ScannedItemSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            OutlinedTextField(
-                value = quantity,
-                onValueChange = { quantity = it },
-                label = { Text("Quantity (optional)") },
-                placeholder = { Text("e.g. 2L, 500g, 6pk") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = quantity,
+                    onValueChange = { quantity = it },
+                    label = { Text("Quantity (optional)") },
+                    placeholder = { Text("e.g. 2L, 500g") },
+                    singleLine = true,
+                    modifier = Modifier.weight(if (showPriceField) 0.55f else 1f)
+                )
+                if (showPriceField) {
+                    OutlinedTextField(
+                        value = priceText,
+                        onValueChange = { priceText = it },
+                        label = { Text("Price (R)") },
+                        prefix = { Text("R ") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(0.45f)
+                    )
+                }
+            }
 
             if (categories.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -297,6 +321,7 @@ fun ScannedItemSheet(
                             saveSourceTag,
                             selectedListId,
                             saveAsRegular,
+                            if (showPriceField) ZarMoney.parseZarInput(priceText) else lookupResult.suggestedPrice,
                             true
                         )
                     },
@@ -323,6 +348,7 @@ fun ScannedItemSheet(
                             saveSourceTag,
                             selectedListId,
                             saveAsRegular,
+                            if (showPriceField) ZarMoney.parseZarInput(priceText) else lookupResult.suggestedPrice,
                             false
                         )
                     },

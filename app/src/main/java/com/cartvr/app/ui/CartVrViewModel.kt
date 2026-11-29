@@ -7,10 +7,13 @@ import androidx.lifecycle.viewModelScope
 import com.cartvr.app.CartVRApplication
 import com.cartvr.app.data.local.entity.CalendarEventEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
+import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
+import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
+import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
@@ -29,9 +32,11 @@ import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.remote.dto.FamilyInviteDto
 import com.cartvr.app.data.remote.dto.FamilyMemberDto
 import com.cartvr.app.data.remote.dto.InvitePreviewResponse
+import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.data.sync.BarcodeLookupResult
 import com.cartvr.app.data.sync.CartVrRepository
 import com.cartvr.app.data.sync.ItemMutationResult
+import com.cartvr.app.data.sync.PantryScanOutResult
 import com.cartvr.app.data.sync.SyncState
 import com.cartvr.app.data.updater.GitHubUpdater
 import com.cartvr.app.data.updater.UpdateInfo
@@ -217,6 +222,48 @@ class CartVrViewModel(
         true
     )
 
+    val showItemPrices: StateFlow<Boolean> = prefs.showItemPrices.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        true
+    )
+
+    val monthlyGroceryBudget: StateFlow<Double?> = repository.monthlyGroceryBudget.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
+    val itemPriceMemory: StateFlow<List<ItemPriceMemoryEntity>> = repository.itemPriceMemory.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val groceryTrips: StateFlow<List<GroceryTripEntity>> = combine(
+        repository.groceryTrips,
+        repository.sessionStatus
+    ) { trips, _ ->
+        val uid = repository.currentUserId()
+        trips.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val pantryItems: StateFlow<List<PantryItemEntity>> = combine(
+        repository.pantryItems,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
     val notificationsEnabled: StateFlow<Boolean> = prefs.notificationsEnabled.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -315,6 +362,15 @@ class CartVrViewModel(
 
     private val _pendingScannerListId = MutableStateFlow<String?>(null)
     val pendingScannerListId: StateFlow<String?> = _pendingScannerListId.asStateFlow()
+
+    data class ActionableBanner(
+        val message: String,
+        val actionLabel: String,
+        val pantryItem: PantryItemEntity
+    )
+
+    private val _actionableBanner = MutableStateFlow<ActionableBanner?>(null)
+    val actionableBanner: StateFlow<ActionableBanner?> = _actionableBanner.asStateFlow()
 
     private val _authLoading = MutableStateFlow(false)
     val authLoading: StateFlow<Boolean> = _authLoading.asStateFlow()
@@ -497,6 +553,12 @@ class CartVrViewModel(
         }
     }
 
+    fun setShowItemPrices(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setShowItemPrices(enabled)
+        }
+    }
+
     fun lookupBarcode(rawBarcode: String) {
         viewModelScope.launch {
             _isLookingUpBarcode.value = true
@@ -518,7 +580,8 @@ class CartVrViewModel(
         brand: String?,
         source: String,
         listId: String,
-        saveAsRegular: Boolean
+        saveAsRegular: Boolean,
+        estimatedPrice: Double? = null
     ) {
         viewModelScope.launch {
             when (
@@ -530,7 +593,8 @@ class CartVrViewModel(
                     brand = brand,
                     source = source,
                     listId = listId,
-                    saveAsRegular = saveAsRegular
+                    saveAsRegular = saveAsRegular,
+                    estimatedPrice = estimatedPrice
                 )
             ) {
                 is ItemMutationResult.Added ->
@@ -829,7 +893,23 @@ class CartVrViewModel(
         _statusBanner.value = null
     }
 
-    // --- Items ---
+    fun consumeActionableBanner() {
+        _actionableBanner.value = null
+    }
+
+    // --- Items & Budget / Pantry ---
+
+    fun suggestedPriceFor(name: String, listId: String?): Double? {
+        val cleanKey = name.trim().replace(Regex("\\s+"), " ").lowercase()
+        if (cleanKey.isEmpty()) return null
+        val mem = itemPriceMemory.value
+        if (!listId.isNullOrBlank()) {
+            mem.firstOrNull { it.normalizedName == cleanKey && it.listKey == listId }
+                ?.let { return ZarMoney.roundZar(it.lastPrice) }
+        }
+        return mem.firstOrNull { it.normalizedName == cleanKey && it.listKey == "*" }
+            ?.let { ZarMoney.roundZar(it.lastPrice) }
+    }
 
     fun addShoppingItem(
         listId: String,
@@ -837,10 +917,21 @@ class CartVrViewModel(
         name: String,
         quantity: String?,
         note: String?,
-        saveAsRegular: Boolean = false
+        saveAsRegular: Boolean = false,
+        estimatedPrice: Double? = null
     ) {
         viewModelScope.launch {
-            when (val res = repository.addShoppingItem(listId, categoryId, name, quantity, note, saveAsRegular)) {
+            when (
+                val res = repository.addShoppingItem(
+                    listId = listId,
+                    categoryId = categoryId,
+                    name = name,
+                    quantity = quantity,
+                    note = note,
+                    saveAsRegular = saveAsRegular,
+                    estimatedPrice = estimatedPrice
+                )
+            ) {
                 is ItemMutationResult.UpdatedExisting ->
                     _statusBanner.value = "Updated ${res.itemName} on ${res.listName} (already on list)"
                 is ItemMutationResult.AlreadyExists ->
@@ -878,6 +969,194 @@ class CartVrViewModel(
     fun clearCompletedInList(listId: String) {
         viewModelScope.launch {
             repository.clearCompletedInList(listId)
+        }
+    }
+
+    fun clearCompletedAndLogTrip(
+        listId: String,
+        saveTrip: Boolean,
+        storeName: String,
+        finalAmount: Double?,
+        notes: String?
+    ) {
+        viewModelScope.launch {
+            val saved = repository.clearCompletedAndOptionallyLogTrip(
+                listId = listId,
+                saveTrip = saveTrip,
+                storeName = storeName,
+                finalAmount = finalAmount,
+                notes = notes
+            )
+            _statusBanner.value = if (saved != null) {
+                "Cleared completed & saved ${ZarMoney.formatZar(saved.totalAmount, alwaysShowCents = true)} for ${saved.storeName}"
+            } else {
+                "Cleared completed items"
+            }
+        }
+    }
+
+    fun updateMonthlyGroceryBudget(amount: Double?) {
+        viewModelScope.launch {
+            repository.updateMonthlyGroceryBudget(amount)
+                .onSuccess {
+                    _statusBanner.value = if (amount != null && amount > 0.0) {
+                        "Monthly grocery budget set to ${ZarMoney.formatZar(amount)}"
+                    } else {
+                        "Monthly grocery budget target cleared"
+                    }
+                }
+                .onFailure { err ->
+                    _statusBanner.value = err.localizedMessage ?: "Could not update monthly budget"
+                }
+        }
+    }
+
+    fun saveGroceryTrip(
+        existingId: String? = null,
+        listId: String?,
+        storeName: String,
+        totalAmount: Double,
+        itemCount: Int,
+        tripDate: String,
+        notes: String?,
+        isShared: Boolean
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveGroceryTrip(
+                existingId = existingId,
+                listId = listId,
+                storeName = storeName,
+                totalAmount = totalAmount,
+                itemCount = itemCount,
+                tripDate = tripDate,
+                notes = notes,
+                isShared = isShared
+            )
+            if (saved != null) {
+                _statusBanner.value = "Saved ${saved.storeName} (${ZarMoney.formatZar(saved.totalAmount, alwaysShowCents = true)})"
+            }
+        }
+    }
+
+    fun deleteGroceryTrip(trip: GroceryTripEntity) {
+        viewModelScope.launch {
+            repository.softDeleteGroceryTrip(trip)
+            _statusBanner.value = "Removed ${trip.storeName} trip"
+        }
+    }
+
+    fun savePantryItem(
+        existingId: String? = null,
+        name: String,
+        storageArea: String,
+        quantity: Double,
+        unit: String?,
+        lowStockThreshold: Double?,
+        expiryDate: String?,
+        barcode: String?,
+        defaultListId: String?,
+        notes: String?,
+        isShared: Boolean
+    ) {
+        viewModelScope.launch {
+            val saved = repository.savePantryItem(
+                existingId = existingId,
+                name = name,
+                storageArea = storageArea,
+                quantity = quantity,
+                unit = unit,
+                lowStockThreshold = lowStockThreshold,
+                expiryDate = expiryDate,
+                barcode = barcode,
+                defaultListId = defaultListId,
+                notes = notes,
+                isShared = isShared
+            )
+            if (saved != null) {
+                _statusBanner.value = "Saved ${saved.name} in ${saved.storageArea}"
+            }
+        }
+    }
+
+    fun deletePantryItem(item: PantryItemEntity) {
+        viewModelScope.launch {
+            repository.softDeletePantryItem(item)
+            _statusBanner.value = "Removed ${item.name} from Pantry"
+        }
+    }
+
+    fun adjustPantryQuantity(item: PantryItemEntity, delta: Double) {
+        viewModelScope.launch {
+            val res = repository.adjustPantryQuantity(item, delta)
+            if (res.lowStockTriggered) {
+                val qtyLabel = if (res.item.quantity <= 0.0) {
+                    "${res.item.name} is now out of stock"
+                } else {
+                    "${res.item.name} is running low (${ZarMoney.formatQty(res.item.quantity, res.item.unit)})"
+                }
+                _actionableBanner.value = ActionableBanner(
+                    message = qtyLabel,
+                    actionLabel = "Add to List",
+                    pantryItem = res.item
+                )
+            }
+        }
+    }
+
+    fun scanOutPantryBarcode(rawBarcode: String) {
+        viewModelScope.launch {
+            when (val res = repository.scanOutPantryByBarcode(rawBarcode)) {
+                is PantryScanOutResult.Decremented -> {
+                    if (res.lowStockTriggered) {
+                        val qtyLabel = if (res.item.quantity <= 0.0) {
+                            "${res.item.name} is now out of stock"
+                        } else {
+                            "${res.item.name} is running low (${ZarMoney.formatQty(res.item.quantity, res.item.unit)})"
+                        }
+                        _actionableBanner.value = ActionableBanner(
+                            message = qtyLabel,
+                            actionLabel = "Add to List",
+                            pantryItem = res.item
+                        )
+                    } else {
+                        _statusBanner.value = "${res.item.name}: ${ZarMoney.formatQty(res.item.quantity, res.item.unit)} left"
+                    }
+                }
+                is PantryScanOutResult.NotInPantry -> {
+                    val label = res.suggestedName ?: "Barcode ${res.barcode}"
+                    _statusBanner.value = "$label isn't in your Pantry yet — use Scan In (+) to add it"
+                }
+            }
+        }
+    }
+
+    suspend fun findPantryItemByBarcode(barcode: String): PantryItemEntity? =
+        repository.findPantryItemByBarcode(barcode)
+
+    suspend fun lookupBarcodeDirect(barcode: String): BarcodeLookupResult =
+        repository.lookupBarcode(barcode)
+
+    fun addPantryItemToShoppingList(item: PantryItemEntity) {
+        viewModelScope.launch {
+            val fallbackId = item.defaultListId
+                ?: lists.value.firstOrNull { it.isShared }?.id
+                ?: lists.value.firstOrNull()?.id
+            if (fallbackId.isNullOrBlank()) {
+                _statusBanner.value = "Create a shopping list first"
+                return@launch
+            }
+            when (val res = repository.addPantryItemToShoppingList(item, fallbackId)) {
+                is ItemMutationResult.Added ->
+                    _statusBanner.value = "Added ${res.itemName} to ${res.listName ?: "list"}"
+                is ItemMutationResult.UpdatedExisting ->
+                    _statusBanner.value = "Updated ${res.itemName} on ${res.listName}"
+                is ItemMutationResult.AlreadyExists ->
+                    _statusBanner.value = "${res.itemName} is already on ${res.listName}"
+                is ItemMutationResult.RestoredFromCompleted ->
+                    _statusBanner.value = "Moved ${res.itemName} back to ${res.listName}"
+                is ItemMutationResult.DuplicateBlocked ->
+                    _statusBanner.value = res.message
+            }
         }
     }
 

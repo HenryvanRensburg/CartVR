@@ -2,14 +2,18 @@ package com.cartvr.app.data.sync
 
 import android.content.Context
 import com.cartvr.app.data.local.dao.CartVrDao
+import com.cartvr.app.data.local.dao.KitchenDao
 import com.cartvr.app.data.local.dao.OrganizerDao
 import com.cartvr.app.data.local.dao.StoreDao
 import com.cartvr.app.data.local.entity.CalendarEventEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
+import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
+import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
+import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
@@ -33,11 +37,15 @@ import com.cartvr.app.data.remote.dto.EdgeActionResponse
 import com.cartvr.app.data.remote.dto.FamilyInviteDto
 import com.cartvr.app.data.remote.dto.FamilyInviteInsertDto
 import com.cartvr.app.data.remote.dto.FamilyOverviewResponse
+import com.cartvr.app.data.remote.dto.GroceryTripDto
+import com.cartvr.app.data.remote.dto.HouseholdBudgetDto
 import com.cartvr.app.data.remote.dto.HouseholdMemberDto
 import com.cartvr.app.data.remote.dto.InvitePreviewResponse
 import com.cartvr.app.data.remote.dto.ItemHistoryDto
+import com.cartvr.app.data.remote.dto.ItemPriceMemoryDto
 import com.cartvr.app.data.remote.dto.ListMemberDto
 import com.cartvr.app.data.remote.dto.LoyaltyCardDto
+import com.cartvr.app.data.remote.dto.PantryItemDto
 import com.cartvr.app.data.remote.dto.ProductBarcodeDto
 import com.cartvr.app.data.remote.dto.ProfileDto
 import com.cartvr.app.data.remote.dto.RegularItemDto
@@ -52,6 +60,7 @@ import com.cartvr.app.domain.CalendarRecurrence
 import com.cartvr.app.domain.ParsedItemInput
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.TaskRecurrence
+import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.widget.WidgetUpdater
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
@@ -117,9 +126,20 @@ data class BarcodeLookupResult(
     val suggestedQuantity: String? = null,
     val suggestedCategoryName: String? = null,
     val suggestedCategoryId: String? = null,
+    val suggestedPrice: Double? = null,
     val brand: String? = null,
     val existingRecordId: String? = null
 )
+
+data class PantryAdjustResult(
+    val item: PantryItemEntity,
+    val lowStockTriggered: Boolean
+)
+
+sealed interface PantryScanOutResult {
+    data class Decremented(val item: PantryItemEntity, val lowStockTriggered: Boolean) : PantryScanOutResult
+    data class NotInPantry(val barcode: String, val suggestedName: String?) : PantryScanOutResult
+}
 
 data class BatchImportSummary(
     val addedCount: Int,
@@ -141,6 +161,7 @@ class CartVrRepository(
     private val dao: CartVrDao,
     private val organizerDao: OrganizerDao,
     private val storeDao: StoreDao,
+    private val kitchenDao: KitchenDao,
     private val prefs: AppPreferences,
     private val networkMonitor: NetworkMonitor,
     private val notificationBundler: NotificationBundler? = null,
@@ -189,6 +210,10 @@ class CartVrRepository(
     val calendarEvents: Flow<List<CalendarEventEntity>> = organizerDao.observeActiveCalendarEvents()
     val productBarcodes: Flow<List<ProductBarcodeEntity>> = storeDao.observeAllActiveProductBarcodes()
     val loyaltyCards: Flow<List<LoyaltyCardEntity>> = storeDao.observeAllActiveLoyaltyCards()
+    val itemPriceMemory: Flow<List<ItemPriceMemoryEntity>> = kitchenDao.observeAllPriceMemory()
+    val groceryTrips: Flow<List<GroceryTripEntity>> = kitchenDao.observeActiveGroceryTrips()
+    val pantryItems: Flow<List<PantryItemEntity>> = kitchenDao.observeActivePantryItems()
+    val monthlyGroceryBudget: Flow<Double?> = prefs.monthlyGroceryBudget
 
     fun observeListItems(listId: String): Flow<List<ShoppingItemEntity>> =
         dao.observeListShoppingItems(listId)
@@ -278,6 +303,7 @@ class CartVrRepository(
         organizerDao.clearAll()
         storeDao.clearProductBarcodes()
         storeDao.clearLoyaltyCards()
+        kitchenDao.clearAll()
         prefs.clearSessionData()
         refreshWidgetsAsync()
     }
@@ -332,6 +358,17 @@ class CartVrRepository(
                 id = first.householdId,
                 name = first.households?.name ?: "Janse van Rensburg"
             )
+            runCatching {
+                val budgetDto = supabase.postgrest["households"]
+                    .select(columns = Columns.raw("id, name, monthly_grocery_budget")) {
+                        filter { eq("id", first.householdId) }
+                    }
+                    .decodeList<HouseholdBudgetDto>()
+                    .firstOrNull()
+                if (budgetDto != null) {
+                    prefs.setMonthlyGroceryBudget(budgetDto.monthlyGroceryBudget)
+                }
+            }
             val profile = runCatching {
                 supabase.postgrest["profiles"]
                     .select { filter { eq("user_id", userId) } }
@@ -507,6 +544,26 @@ class CartVrRepository(
             supabase.postgrest["loyalty_cards"].upsert(pendingCards.map { it.toDto() })
             storeDao.upsertLoyaltyCards(pendingCards.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
+
+        val pendingPrices = kitchenDao.getPendingPriceMemory()
+        if (pendingPrices.isNotEmpty()) {
+            supabase.postgrest["item_price_memory"].upsert(pendingPrices.map { it.toDto() }) {
+                onConflict = "household_id,normalized_name,list_key"
+            }
+            kitchenDao.upsertPriceMemories(pendingPrices.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
+
+        val pendingTrips = kitchenDao.getPendingGroceryTrips()
+        if (pendingTrips.isNotEmpty()) {
+            supabase.postgrest["grocery_trips"].upsert(pendingTrips.map { it.toDto() })
+            kitchenDao.upsertGroceryTrips(pendingTrips.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
+
+        val pendingPantry = kitchenDao.getPendingPantryItems()
+        if (pendingPantry.isNotEmpty()) {
+            supabase.postgrest["pantry_items"].upsert(pendingPantry.map { it.toDto() })
+            kitchenDao.upsertPantryItems(pendingPantry.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
     }
 
     private suspend fun pullRemoteData(userId: String, householdId: String?) {
@@ -638,6 +695,44 @@ class CartVrRepository(
             storeDao.upsertLoyaltyCards(remoteCards)
         }
 
+        if (!householdId.isNullOrBlank()) {
+            val remotePrices = supabase.postgrest["item_price_memory"]
+                .select()
+                .decodeList<ItemPriceMemoryDto>()
+                .map { it.toEntity() }
+            val activePriceIds = remotePrices.map { it.id }
+            if (activePriceIds.isEmpty()) {
+                kitchenDao.pruneAllSyncedPriceMemory()
+            } else {
+                kitchenDao.pruneSyncedPriceMemoryNotIn(activePriceIds)
+                kitchenDao.upsertPriceMemories(remotePrices)
+            }
+        }
+
+        val remoteTrips = supabase.postgrest["grocery_trips"]
+            .select()
+            .decodeList<GroceryTripDto>()
+            .map { it.toEntity() }
+        val activeTripIds = remoteTrips.map { it.id }
+        if (activeTripIds.isEmpty()) {
+            kitchenDao.pruneAllSyncedGroceryTrips()
+        } else {
+            kitchenDao.pruneSyncedGroceryTripsNotIn(activeTripIds)
+            kitchenDao.upsertGroceryTrips(remoteTrips)
+        }
+
+        val remotePantry = supabase.postgrest["pantry_items"]
+            .select()
+            .decodeList<PantryItemDto>()
+            .map { it.toEntity() }
+        val activePantryIds = remotePantry.map { it.id }
+        if (activePantryIds.isEmpty()) {
+            kitchenDao.pruneAllSyncedPantryItems()
+        } else {
+            kitchenDao.pruneSyncedPantryItemsNotIn(activePantryIds)
+            kitchenDao.upsertPantryItems(remotePantry)
+        }
+
         rescheduleRemindersAsync()
     }
 
@@ -690,6 +785,18 @@ class CartVrRepository(
             val loyaltyCardChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                 table = "loyalty_cards"
             }
+            val householdChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "households"
+            }
+            val priceMemoryChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "item_price_memory"
+            }
+            val groceryTripChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "grocery_trips"
+            }
+            val pantryItemChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "pantry_items"
+            }
 
             realtimeJob?.cancel()
             realtimeJob = scope.launch {
@@ -725,6 +832,18 @@ class CartVrRepository(
                 }
                 launch {
                     loyaltyCardChanges.collect { action -> handleLoyaltyCardRealtime(action) }
+                }
+                launch {
+                    householdChanges.collect { action -> handleHouseholdRealtime(action) }
+                }
+                launch {
+                    priceMemoryChanges.collect { action -> handlePriceMemoryRealtime(action) }
+                }
+                launch {
+                    groceryTripChanges.collect { action -> handleGroceryTripRealtime(action) }
+                }
+                launch {
+                    pantryItemChanges.collect { action -> handlePantryItemRealtime(action) }
                 }
             }
 
@@ -1134,6 +1253,77 @@ class CartVrRepository(
         }
     }
 
+    private suspend fun handleHouseholdRealtime(action: PostgresAction) {
+        if (action is PostgresAction.Update) {
+            val dto = runCatching { action.decodeRecord<HouseholdBudgetDto>() }.getOrNull() ?: return
+            if (dto.id == prefs.householdId.first()) {
+                prefs.setMonthlyGroceryBudget(dto.monthlyGroceryBudget)
+            }
+        }
+    }
+
+    private suspend fun handlePriceMemoryRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert -> {
+                kitchenDao.upsertPriceMemory(action.decodeRecord<ItemPriceMemoryDto>().toEntity())
+            }
+            is PostgresAction.Update -> {
+                kitchenDao.upsertPriceMemory(action.decodeRecord<ItemPriceMemoryDto>().toEntity())
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                kitchenDao.hardDeletePriceMemory(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleGroceryTripRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<GroceryTripDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<GroceryTripDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    kitchenDao.hardDeleteGroceryTrip(dto.id)
+                } else {
+                    kitchenDao.upsertGroceryTrip(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                kitchenDao.hardDeleteGroceryTrip(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handlePantryItemRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<PantryItemDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<PantryItemDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    kitchenDao.hardDeletePantryItem(dto.id)
+                } else {
+                    kitchenDao.upsertPantryItem(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                kitchenDao.hardDeletePantryItem(id)
+            }
+            else -> Unit
+        }
+    }
+
     private suspend fun maybeNotifySharedTask(previous: TaskEntity?, current: TaskEntity) {
         val ctx = appContext ?: return
         val bundler = notificationBundler ?: return
@@ -1341,13 +1531,65 @@ class CartVrRepository(
     private fun normalizedKey(raw: String): String =
         normalizeName(raw).lowercase()
 
+    suspend fun suggestedPriceFor(name: String, listId: String? = null): Double? {
+        val householdId = prefs.householdId.first() ?: return null
+        val key = normalizedKey(name)
+        if (key.isEmpty()) return null
+        if (!listId.isNullOrBlank()) {
+            kitchenDao.findPriceMemory(householdId, key, listId)?.let { return ZarMoney.roundZar(it.lastPrice) }
+        }
+        return kitchenDao.findPriceMemory(householdId, key, "*")?.let { ZarMoney.roundZar(it.lastPrice) }
+    }
+
+    private suspend fun savePriceMemoryInternal(
+        householdId: String?,
+        name: String,
+        listId: String?,
+        price: Double?,
+        userId: String?
+    ) {
+        if (householdId.isNullOrBlank() || price == null || !price.isFinite() || price <= 0.0) return
+        val key = normalizedKey(name)
+        if (key.isEmpty()) return
+        val rounded = ZarMoney.roundZar(price)
+        val now = Instant.now().toString()
+        val listKeys = buildList {
+            if (!listId.isNullOrBlank()) add(listId)
+            add("*")
+        }.distinct()
+        for (listKey in listKeys) {
+            val existing = kitchenDao.findPriceMemory(householdId, key, listKey)
+            val entry = if (existing != null) {
+                existing.copy(
+                    lastPrice = rounded,
+                    updatedBy = userId,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_UPSERT
+                )
+            } else {
+                ItemPriceMemoryEntity(
+                    id = UUID.randomUUID().toString(),
+                    householdId = householdId,
+                    normalizedName = key,
+                    listKey = listKey,
+                    lastPrice = rounded,
+                    updatedBy = userId,
+                    updatedAt = now,
+                    syncStatus = SyncStatus.PENDING_UPSERT
+                )
+            }
+            kitchenDao.upsertPriceMemory(entry)
+        }
+    }
+
     suspend fun addShoppingItem(
         listId: String,
         categoryId: String?,
         name: String,
         quantity: String?,
         note: String?,
-        saveAsRegular: Boolean = false
+        saveAsRegular: Boolean = false,
+        estimatedPrice: Double? = null
     ): ItemMutationResult {
         val userId = currentUserId()
         val householdId = prefs.householdId.first()
@@ -1356,6 +1598,8 @@ class CartVrRepository(
         if (cleanName.isEmpty()) return ItemMutationResult.DuplicateBlocked("Item name cannot be empty")
         val cleanQty = quantity?.trim()?.ifBlank { null }
         val cleanNote = note?.trim()?.ifBlank { null }
+        val explicitPrice = estimatedPrice?.takeIf { it.isFinite() && it > 0.0 }?.let { ZarMoney.roundZar(it) }
+        val resolvedPrice = explicitPrice ?: suggestedPriceFor(cleanName, listId)
 
         val listName = dao.getListById(listId)?.name ?: "list"
         val existing = dao.getActiveShoppingItemsForList(listId)
@@ -1363,16 +1607,21 @@ class CartVrRepository(
 
         if (existing != null) {
             if (existing.isChecked) {
+                val finalPrice = explicitPrice ?: existing.estimatedPrice ?: resolvedPrice
                 val restored = existing.copy(
                     quantity = cleanQty ?: existing.quantity,
                     note = cleanNote ?: existing.note,
                     categoryId = categoryId ?: existing.categoryId,
+                    estimatedPrice = finalPrice,
                     isChecked = false,
                     updatedBy = userId,
                     updatedAt = now,
                     syncStatus = SyncStatus.PENDING_UPSERT
                 )
                 dao.upsertShoppingItem(restored)
+                if (explicitPrice != null) {
+                    savePriceMemoryInternal(householdId, cleanName, listId, explicitPrice, userId)
+                }
                 if (userId != null) {
                     upsertHistoryInternal(
                         userId = userId,
@@ -1388,16 +1637,21 @@ class CartVrRepository(
             }
 
             val hasNewDetails = (cleanQty != null && cleanQty != existing.quantity) ||
-                (cleanNote != null && cleanNote != existing.note)
+                (cleanNote != null && cleanNote != existing.note) ||
+                (explicitPrice != null && explicitPrice != existing.estimatedPrice)
             if (hasNewDetails) {
                 val updated = existing.copy(
                     quantity = cleanQty ?: existing.quantity,
                     note = cleanNote ?: existing.note,
+                    estimatedPrice = explicitPrice ?: existing.estimatedPrice,
                     updatedBy = userId,
                     updatedAt = now,
                     syncStatus = SyncStatus.PENDING_UPSERT
                 )
                 dao.upsertShoppingItem(updated)
+                if (explicitPrice != null) {
+                    savePriceMemoryInternal(householdId, cleanName, listId, explicitPrice, userId)
+                }
                 refreshWidgetsAsync()
                 scope.launch { syncAll() }
                 return ItemMutationResult.UpdatedExisting(existing.name, listName)
@@ -1414,6 +1668,7 @@ class CartVrRepository(
             quantity = cleanQty,
             note = cleanNote,
             isChecked = false,
+            estimatedPrice = resolvedPrice,
             addedBy = userId,
             updatedBy = userId,
             createdAt = now,
@@ -1421,6 +1676,9 @@ class CartVrRepository(
             syncStatus = SyncStatus.PENDING_UPSERT
         )
         dao.upsertShoppingItem(item)
+        if (explicitPrice != null) {
+            savePriceMemoryInternal(householdId, cleanName, listId, explicitPrice, userId)
+        }
 
         if (userId != null) {
             upsertHistoryInternal(
@@ -1469,15 +1727,21 @@ class CartVrRepository(
 
         val now = Instant.now().toString()
         val userId = currentUserId()
+        val roundedPrice = item.estimatedPrice?.takeIf { it.isFinite() && it > 0.0 }?.let { ZarMoney.roundZar(it) }
         val normalizedItem = item.copy(
             name = cleanName,
             quantity = item.quantity?.trim()?.ifBlank { null },
             note = item.note?.trim()?.ifBlank { null },
+            estimatedPrice = roundedPrice,
             updatedBy = userId,
             updatedAt = now,
             syncStatus = SyncStatus.PENDING_UPSERT
         )
         dao.upsertShoppingItem(normalizedItem)
+        if (roundedPrice != null) {
+            val hhId = item.householdId ?: prefs.householdId.first()
+            savePriceMemoryInternal(hhId, cleanName, item.listId, roundedPrice, userId)
+        }
         if (learnCategory && userId != null) {
             upsertHistoryInternal(
                 userId = userId,
@@ -2291,6 +2555,7 @@ class CartVrRepository(
                     suggestedQuantity = local.defaultQuantity,
                     suggestedCategoryName = local.categoryName,
                     suggestedCategoryId = matchedCategoryId,
+                    suggestedPrice = local.lastPrice ?: suggestedPriceFor(local.name, null),
                     brand = local.brand,
                     existingRecordId = local.id
                 )
@@ -2309,6 +2574,7 @@ class CartVrRepository(
                     suggestedQuantity = remote.quantity,
                     suggestedCategoryName = catName,
                     suggestedCategoryId = parsed.suggestedCategoryId,
+                    suggestedPrice = suggestedPriceFor(remote.name, null),
                     brand = remote.brand
                 )
             }
@@ -2328,7 +2594,8 @@ class CartVrRepository(
         brand: String?,
         source: String,
         listId: String,
-        saveAsRegular: Boolean
+        saveAsRegular: Boolean,
+        estimatedPrice: Double? = null
     ): ItemMutationResult {
         val userId = currentUserId()
         val householdId = prefs.householdId.first()
@@ -2339,6 +2606,7 @@ class CartVrRepository(
             return ItemMutationResult.DuplicateBlocked("Item name cannot be empty")
         }
         val cleanQty = quantity?.trim()?.ifBlank { null }
+        val roundedPrice = estimatedPrice?.takeIf { it.isFinite() && it > 0.0 }?.let { ZarMoney.roundZar(it) }
         val activeCategories = categories.first()
         val categoryName = activeCategories.firstOrNull { it.id == categoryId }?.name
         val now = Instant.now().toString()
@@ -2351,6 +2619,7 @@ class CartVrRepository(
                     defaultQuantity = cleanQty,
                     categoryName = categoryName ?: existing.categoryName,
                     brand = brand ?: existing.brand,
+                    lastPrice = roundedPrice ?: existing.lastPrice,
                     source = if (existing.source == "manual") source else existing.source,
                     updatedAt = now,
                     deletedAt = null,
@@ -2365,6 +2634,7 @@ class CartVrRepository(
                     defaultQuantity = cleanQty,
                     categoryName = categoryName,
                     brand = brand,
+                    lastPrice = roundedPrice,
                     source = source,
                     createdBy = userId,
                     createdAt = now,
@@ -2382,7 +2652,8 @@ class CartVrRepository(
             name = cleanName,
             quantity = cleanQty,
             note = null,
-            saveAsRegular = saveAsRegular
+            saveAsRegular = saveAsRegular,
+            estimatedPrice = roundedPrice
         )
     }
 
@@ -2537,5 +2808,265 @@ class CartVrRepository(
         }
         refreshWidgetsAsync()
         return count
+    }
+
+    // --- Monthly Grocery Budget & Trips ---
+
+    suspend fun updateMonthlyGroceryBudget(amount: Double?): Result<Unit> = runCatching {
+        val rounded = amount?.takeIf { it.isFinite() && it > 0.0 }?.let { ZarMoney.roundZar(it) }
+        prefs.setMonthlyGroceryBudget(rounded)
+        val householdId = prefs.householdId.first()
+            ?: currentUserId()?.let { resolveHouseholdId(it) }
+            ?: error("Household not ready")
+        supabase.postgrest["households"].update({
+            set("monthly_grocery_budget", rounded)
+        }) {
+            filter { eq("id", householdId) }
+        }
+    }
+
+    suspend fun saveGroceryTrip(
+        existingId: String? = null,
+        listId: String?,
+        storeName: String,
+        totalAmount: Double,
+        itemCount: Int,
+        tripDate: String,
+        notes: String?,
+        isShared: Boolean
+    ): GroceryTripEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanStore = storeName.trim().ifBlank { "Groceries" }
+        val cleanAmount = ZarMoney.roundZar(totalAmount)
+        val now = Instant.now().toString()
+        val existing = existingId?.let { id -> kitchenDao.observeActiveGroceryTrips().first().firstOrNull { it.id == id } }
+
+        val trip = if (existing != null) {
+            existing.copy(
+                listId = listId,
+                storeName = cleanStore,
+                totalAmount = cleanAmount,
+                itemCount = itemCount.coerceAtLeast(0),
+                tripDate = tripDate.ifBlank { LocalDate.now().toString() },
+                notes = notes?.trim()?.ifBlank { null },
+                isShared = isShared,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            GroceryTripEntity(
+                id = UUID.randomUUID().toString(),
+                householdId = householdId,
+                ownerId = userId,
+                listId = listId,
+                storeName = cleanStore,
+                totalAmount = cleanAmount,
+                itemCount = itemCount.coerceAtLeast(0),
+                tripDate = tripDate.ifBlank { LocalDate.now().toString() },
+                notes = notes?.trim()?.ifBlank { null },
+                isShared = isShared,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        kitchenDao.upsertGroceryTrip(trip)
+        scope.launch { syncAll() }
+        return trip
+    }
+
+    suspend fun softDeleteGroceryTrip(trip: GroceryTripEntity) {
+        val now = Instant.now().toString()
+        kitchenDao.upsertGroceryTrip(
+            trip.copy(
+                deletedAt = now,
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun clearCompletedAndOptionallyLogTrip(
+        listId: String,
+        saveTrip: Boolean,
+        storeName: String,
+        finalAmount: Double?,
+        notes: String?
+    ): GroceryTripEntity? {
+        val list = dao.getListById(listId)
+        val checkedItems = dao.observeListShoppingItems(listId).first().filter { it.isChecked }
+        var createdTrip: GroceryTripEntity? = null
+        if (saveTrip && finalAmount != null && finalAmount > 0.0) {
+            createdTrip = saveGroceryTrip(
+                existingId = null,
+                listId = listId,
+                storeName = storeName.ifBlank { list?.name ?: "Groceries" },
+                totalAmount = finalAmount,
+                itemCount = checkedItems.size,
+                tripDate = LocalDate.now().toString(),
+                notes = notes,
+                isShared = list?.isShared ?: true
+            )
+        }
+        clearCompletedInList(listId)
+        return createdTrip
+    }
+
+    // --- Freezer & Pantry Inventory Tracker ---
+
+    private fun isPantryLow(item: PantryItemEntity): Boolean {
+        if (item.quantity <= 0.0) return true
+        val threshold = item.lowStockThreshold ?: return false
+        return item.quantity <= threshold
+    }
+
+    suspend fun savePantryItem(
+        existingId: String? = null,
+        name: String,
+        storageArea: String,
+        quantity: Double,
+        unit: String?,
+        lowStockThreshold: Double?,
+        expiryDate: String?,
+        barcode: String?,
+        defaultListId: String?,
+        notes: String?,
+        isShared: Boolean
+    ): PantryItemEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanName = normalizeName(name)
+        if (cleanName.isEmpty()) return null
+        val cleanQty = ZarMoney.roundQty(quantity)
+        val cleanThreshold = lowStockThreshold?.let { ZarMoney.roundQty(it) }
+        val cleanUnit = unit?.trim()?.ifBlank { null }
+        val cleanBarcode = barcode?.trim()?.ifBlank { null }
+        val cleanExpiry = expiryDate?.trim()?.ifBlank { null }
+        val cleanNotes = notes?.trim()?.ifBlank { null }
+        val now = Instant.now().toString()
+        val existing = existingId?.let { kitchenDao.getPantryItemById(it) }
+
+        val entity = if (existing != null) {
+            existing.copy(
+                name = cleanName,
+                storageArea = storageArea.ifBlank { "Pantry" },
+                quantity = cleanQty,
+                unit = cleanUnit,
+                lowStockThreshold = cleanThreshold,
+                expiryDate = cleanExpiry,
+                barcode = cleanBarcode,
+                defaultListId = defaultListId,
+                notes = cleanNotes,
+                isShared = isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            PantryItemEntity(
+                id = UUID.randomUUID().toString(),
+                householdId = householdId,
+                ownerId = userId,
+                name = cleanName,
+                storageArea = storageArea.ifBlank { "Pantry" },
+                quantity = cleanQty,
+                unit = cleanUnit,
+                lowStockThreshold = cleanThreshold,
+                expiryDate = cleanExpiry,
+                barcode = cleanBarcode,
+                defaultListId = defaultListId,
+                notes = cleanNotes,
+                isShared = isShared,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        kitchenDao.upsertPantryItem(entity)
+        scope.launch { syncAll() }
+        return entity
+    }
+
+    suspend fun softDeletePantryItem(item: PantryItemEntity) {
+        val now = Instant.now().toString()
+        kitchenDao.upsertPantryItem(
+            item.copy(
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun adjustPantryQuantity(item: PantryItemEntity, delta: Double): PantryAdjustResult {
+        val nextQty = ZarMoney.roundQty((item.quantity + delta).coerceAtLeast(0.0))
+        val updated = item.copy(
+            quantity = nextQty,
+            updatedBy = currentUserId(),
+            updatedAt = Instant.now().toString(),
+            syncStatus = SyncStatus.PENDING_UPSERT
+        )
+        kitchenDao.upsertPantryItem(updated)
+        scope.launch { syncAll() }
+        val triggered = delta < 0.0 && isPantryLow(updated)
+        return PantryAdjustResult(item = updated, lowStockTriggered = triggered)
+    }
+
+    suspend fun findPantryItemByBarcode(rawBarcode: String): PantryItemEntity? {
+        val clean = rawBarcode.trim()
+        if (clean.isEmpty()) return null
+        val uid = currentUserId()
+        return kitchenDao.getActivePantryItemsSnapshot().firstOrNull { item ->
+            item.barcode == clean && (item.isShared || uid == null || item.ownerId == uid)
+        }
+    }
+
+    suspend fun scanOutPantryByBarcode(rawBarcode: String): PantryScanOutResult {
+        val clean = rawBarcode.trim()
+        val match = findPantryItemByBarcode(clean)
+        if (match != null) {
+            val res = adjustPantryQuantity(match, -1.0)
+            return PantryScanOutResult.Decremented(res.item, res.lowStockTriggered)
+        }
+        val lookup = lookupBarcode(clean)
+        return PantryScanOutResult.NotInPantry(
+            barcode = clean,
+            suggestedName = lookup.suggestedName.ifBlank { null }
+        )
+    }
+
+    suspend fun addPantryItemToShoppingList(
+        pantryItem: PantryItemEntity,
+        fallbackListId: String
+    ): ItemMutationResult {
+        val targetListId = pantryItem.defaultListId ?: fallbackListId
+        val activeCategories = categories.first()
+        val activeHistory = itemHistory.first()
+        val parsed = SmartItemParser.parse(pantryItem.name, activeCategories, activeHistory)
+        return addShoppingItem(
+            listId = targetListId,
+            categoryId = parsed.suggestedCategoryId ?: activeCategories.lastOrNull()?.id,
+            name = pantryItem.name,
+            quantity = null,
+            note = null,
+            saveAsRegular = false
+        )
     }
 }

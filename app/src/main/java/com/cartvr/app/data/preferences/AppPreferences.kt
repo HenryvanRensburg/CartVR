@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -48,6 +49,8 @@ class AppPreferences(private val context: Context) {
 
         val KEEP_SCREEN_AWAKE_ON_LIST = booleanPreferencesKey("keep_screen_awake_on_list")
         val KEEP_SCREEN_AWAKE_IN_LIVE_MODE = booleanPreferencesKey("keep_screen_awake_in_live_mode")
+        val SHOW_ITEM_PRICES = booleanPreferencesKey("show_item_prices")
+        val MONTHLY_GROCERY_BUDGET = doublePreferencesKey("monthly_grocery_budget")
     }
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
@@ -87,6 +90,12 @@ class AppPreferences(private val context: Context) {
     }
     val keepScreenAwakeInLiveMode: Flow<Boolean> = context.dataStore.data.map {
         it[Keys.KEEP_SCREEN_AWAKE_IN_LIVE_MODE] ?: true
+    }
+    val showItemPrices: Flow<Boolean> = context.dataStore.data.map {
+        it[Keys.SHOW_ITEM_PRICES] ?: true
+    }
+    val monthlyGroceryBudget: Flow<Double?> = context.dataStore.data.map { prefs ->
+        prefs[Keys.MONTHLY_GROCERY_BUDGET]?.takeIf { it > 0.0 }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -173,6 +182,20 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.KEEP_SCREEN_AWAKE_IN_LIVE_MODE] = enabled }
     }
 
+    suspend fun setShowItemPrices(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_ITEM_PRICES] = enabled }
+    }
+
+    suspend fun setMonthlyGroceryBudget(amount: Double?) {
+        context.dataStore.edit {
+            if (amount == null || amount <= 0.0) {
+                it.remove(Keys.MONTHLY_GROCERY_BUDGET)
+            } else {
+                it[Keys.MONTHLY_GROCERY_BUDGET] = amount
+            }
+        }
+    }
+
     suspend fun clearSessionData() {
         context.dataStore.edit {
             it.remove(Keys.HOUSEHOLD_ID)
@@ -185,6 +208,7 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.LIVE_MODE_STOP_AT_MS)
             it.remove(Keys.LAST_NOTIFIED_AT)
             it.remove(Keys.SCHEDULED_ALARM_IDS)
+            it.remove(Keys.MONTHLY_GROCERY_BUDGET)
         }
     }
 }

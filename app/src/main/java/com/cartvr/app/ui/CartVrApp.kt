@@ -28,8 +28,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,11 +57,14 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.cartvr.app.data.local.entity.CalendarEventEntity
+import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
+import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.auth.AcceptInviteScreen
 import com.cartvr.app.ui.auth.LoginScreen
+import com.cartvr.app.ui.budget.MonthlyBudgetScreen
 import com.cartvr.app.ui.calendar.CalendarScreen
 import com.cartvr.app.ui.calendar.EventEditorSheet
 import com.cartvr.app.ui.capture.PasteImportFallbackDialog
@@ -75,6 +80,8 @@ import com.cartvr.app.ui.home.FamilyDashboardScreen
 import com.cartvr.app.ui.home.QuickAddShoppingItemDialog
 import com.cartvr.app.ui.list.ListDetailScreen
 import com.cartvr.app.ui.loyalty.LoyaltyWalletScreen
+import com.cartvr.app.ui.pantry.AddEditPantryItemSheet
+import com.cartvr.app.ui.pantry.isLowOrEmpty
 import com.cartvr.app.ui.scanner.BarcodeScannerDialog
 import com.cartvr.app.ui.scanner.ScannedItemSheet
 import com.cartvr.app.ui.settings.SettingsScreen
@@ -88,6 +95,7 @@ import com.cartvr.app.ui.theme.CartVRTheme
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.YearMonth
 
 private enum class TopTab(val route: String, val label: String, val icon: ImageVector) {
     DASHBOARD("dashboard", "Home", Icons.Rounded.Home),
@@ -95,6 +103,12 @@ private enum class TopTab(val route: String, val label: String, val icon: ImageV
     TASKS("tasks", "Tasks", Icons.Rounded.TaskAlt),
     CALENDAR("calendar", "Calendar", Icons.Rounded.CalendarMonth),
     SETTINGS("settings", "Settings", Icons.Rounded.Settings)
+}
+
+private enum class AppScannerMode {
+    SHOPPING_LIST,
+    PANTRY_SCAN_IN,
+    PANTRY_SCAN_OUT
 }
 
 @Composable
@@ -201,9 +215,20 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val scannedBarcodeResult by viewModel.scannedBarcodeResult.collectAsStateWithLifecycle()
     val keepScreenAwakeOnList by viewModel.keepScreenAwakeOnList.collectAsStateWithLifecycle()
     val keepScreenAwakeInLiveMode by viewModel.keepScreenAwakeInLiveMode.collectAsStateWithLifecycle()
+    val showItemPrices by viewModel.showItemPrices.collectAsStateWithLifecycle()
+    val monthlyGroceryBudget by viewModel.monthlyGroceryBudget.collectAsStateWithLifecycle()
+    val groceryTrips by viewModel.groceryTrips.collectAsStateWithLifecycle()
+    val pantryItems by viewModel.pantryItems.collectAsStateWithLifecycle()
+    val actionableBanner by viewModel.actionableBanner.collectAsStateWithLifecycle()
     val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
     val pendingQuickAddEvent by viewModel.pendingQuickAddEvent.collectAsStateWithLifecycle()
     val pendingScannerListId by viewModel.pendingScannerListId.collectAsStateWithLifecycle()
+
+    val currentMonthPrefix = remember { YearMonth.now().toString() }
+    val monthSpent = remember(groceryTrips, currentMonthPrefix) {
+        ZarMoney.sumZar(groceryTrips.filter { it.tripDate.startsWith(currentMonthPrefix) }.map { it.totalAmount })
+    }
+    val lowPantryCount = remember(pantryItems) { pantryItems.count { it.isLowOrEmpty() } }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -232,11 +257,17 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     var editingEventOccurrenceDate by remember { mutableStateOf(LocalDate.now()) }
 
     var showBarcodeScanner by remember { mutableStateOf(false) }
+    var scannerMode by remember { mutableStateOf(AppScannerMode.SHOPPING_LIST) }
     var scannerTargetListId by remember { mutableStateOf<String?>(null) }
     var showVoiceQuickAdd by remember { mutableStateOf(false) }
     var voiceTargetListId by remember { mutableStateOf<String?>(null) }
     var showPasteFallbackDialog by remember { mutableStateOf(false) }
     var shareImportInitialListId by remember { mutableStateOf<String?>(null) }
+
+    var showPantrySheet by remember { mutableStateOf(false) }
+    var editingPantryItem by remember { mutableStateOf<PantryItemEntity?>(null) }
+    var pantryPrefilledName by remember { mutableStateOf("") }
+    var pantryPrefilledBarcode by remember { mutableStateOf<String?>(null) }
 
     fun triggerPasteImport(preferredListId: String? = null) {
         shareImportInitialListId = preferredListId
@@ -302,6 +333,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     LaunchedEffect(pendingScannerListId) {
         val targetListId = pendingScannerListId ?: return@LaunchedEffect
         viewModel.consumePendingScannerListId()
+        scannerMode = AppScannerMode.SHOPPING_LIST
         scannerTargetListId = targetListId
         viewModel.clearScannedBarcode()
         showBarcodeScanner = true
@@ -339,6 +371,19 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         val msg = statusBanner ?: return@LaunchedEffect
         viewModel.consumeStatusBanner()
         snackbarHostState.showSnackbar(msg)
+    }
+
+    LaunchedEffect(actionableBanner) {
+        val banner = actionableBanner ?: return@LaunchedEffect
+        viewModel.consumeActionableBanner()
+        val result = snackbarHostState.showSnackbar(
+            message = banner.message,
+            actionLabel = banner.actionLabel,
+            duration = SnackbarDuration.Long
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.addPantryItemToShoppingList(banner.pantryItem)
+        }
     }
 
     Scaffold(
@@ -596,10 +641,19 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     tasks = tasks,
                     calendarEvents = calendarEvents,
                     profiles = householdProfiles,
+                    monthlySpendThisMonth = monthSpent,
+                    monthlyBudget = monthlyGroceryBudget,
+                    showItemPrices = showItemPrices,
+                    lowPantryCount = lowPantryCount,
                     onToggleTheme = { isDark -> viewModel.toggleQuickTheme(isDark) },
                     onSyncClick = { viewModel.syncNow() },
                     onOpenShoppingTab = { navigateToTopTab(TopTab.SHOPPING) },
                     onOpenShoppingList = { list -> navController.navigate("list/${list.id}") },
+                    onOpenBudget = { navController.navigate("budget") },
+                    onOpenPantryTab = {
+                        selectedShoppingSubTab = ShoppingSubTab.PANTRY
+                        navigateToTopTab(TopTab.SHOPPING)
+                    },
                     onOpenTasksTab = { navigateToTopTab(TopTab.TASKS) },
                     onToggleTaskDone = { task ->
                         viewModel.setTaskStatus(task, if (task.status == "done") "todo" else "done")
@@ -632,16 +686,22 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     allItems = allItems,
                     regulars = regulars,
                     categories = categories,
+                    pantryItems = pantryItems,
+                    groceryTrips = groceryTrips,
+                    monthlyBudget = monthlyGroceryBudget,
+                    showItemPrices = showItemPrices,
                     onToggleTheme = { isDark -> viewModel.toggleQuickTheme(isDark) },
                     onSyncClick = { viewModel.syncNow() },
                     onOpenJoinDialog = { viewModel.openJoinDialog() },
                     onOpenLoyaltyWallet = { navController.navigate("loyalty_cards") },
                     onOpenBarcodeScanner = {
+                        scannerMode = AppScannerMode.SHOPPING_LIST
                         scannerTargetListId = lists.firstOrNull()?.id
                         viewModel.clearScannedBarcode()
                         showBarcodeScanner = true
                     },
                     onOpenPasteImport = { triggerPasteImport(null) },
+                    onOpenBudget = { navController.navigate("budget") },
                     onListClick = { list -> navController.navigate("list/${list.id}") },
                     onEditList = { list ->
                         editingList = list
@@ -665,6 +725,34 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onDeleteRegular = { regular ->
                         viewModel.deleteRegularItem(regular)
+                    },
+                    onPantryScanIn = {
+                        scannerMode = AppScannerMode.PANTRY_SCAN_IN
+                        viewModel.clearScannedBarcode()
+                        showBarcodeScanner = true
+                    },
+                    onPantryScanOut = {
+                        scannerMode = AppScannerMode.PANTRY_SCAN_OUT
+                        viewModel.clearScannedBarcode()
+                        showBarcodeScanner = true
+                    },
+                    onPantryAddManual = {
+                        editingPantryItem = null
+                        pantryPrefilledName = ""
+                        pantryPrefilledBarcode = null
+                        showPantrySheet = true
+                    },
+                    onPantryEditItem = { item ->
+                        editingPantryItem = item
+                        pantryPrefilledName = ""
+                        pantryPrefilledBarcode = null
+                        showPantrySheet = true
+                    },
+                    onPantryAdjustQuantity = { item, delta ->
+                        viewModel.adjustPantryQuantity(item, delta)
+                    },
+                    onPantryAddToShoppingList = { item ->
+                        viewModel.addPantryItemToShoppingList(item)
                     }
                 )
             }
@@ -813,6 +901,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     notifySharedCalendar = notifySharedCalendar,
                     keepScreenAwakeOnList = keepScreenAwakeOnList,
                     keepScreenAwakeInLiveMode = keepScreenAwakeInLiveMode,
+                    showItemPrices = showItemPrices,
                     onThemeSelected = { viewModel.setThemeMode(it) },
                     onAccentColorSelected = { viewModel.updateMyAccentColor(it) },
                     onNotificationsEnabledChanged = { viewModel.setNotificationsEnabled(it) },
@@ -828,6 +917,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     onNotifySharedCalendarChanged = { viewModel.setNotifySharedCalendar(it) },
                     onKeepScreenAwakeOnListChanged = { viewModel.setKeepScreenAwakeOnList(it) },
                     onKeepScreenAwakeInLiveModeChanged = { viewModel.setKeepScreenAwakeInLiveMode(it) },
+                    onShowItemPricesChanged = { viewModel.setShowItemPrices(it) },
                     onOpenExactAlarmSettings = { viewModel.openExactAlarmSettings() },
                     onOpenBatteryOptimizationSettings = { viewModel.openBatteryOptimizationSettings() },
                     onManageFamily = { navController.navigate("manage_family") },
@@ -837,6 +927,29 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                     onSignOut = { viewModel.signOut() }
+                )
+            }
+
+            composable("budget") {
+                MonthlyBudgetScreen(
+                    trips = groceryTrips,
+                    lists = lists,
+                    monthlyBudget = monthlyGroceryBudget,
+                    onBack = { navController.popBackStack() },
+                    onSetMonthlyBudget = { amount -> viewModel.updateMonthlyGroceryBudget(amount) },
+                    onSaveTrip = { existingId, listId, storeName, total, count, date, notes, isShared ->
+                        viewModel.saveGroceryTrip(
+                            existingId = existingId,
+                            listId = listId,
+                            storeName = storeName,
+                            totalAmount = total,
+                            itemCount = count,
+                            tripDate = date,
+                            notes = notes,
+                            isShared = isShared
+                        )
+                    },
+                    onDeleteTrip = { trip -> viewModel.deleteGroceryTrip(trip) }
                 )
             }
 
@@ -921,11 +1034,13 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         defaultKeepAwakeOnList = keepScreenAwakeOnList,
                         keepAwakeInLiveMode = keepScreenAwakeInLiveMode,
                         liveModeEnabled = liveModeEnabled,
+                        showItemPrices = showItemPrices,
                         onBack = { navController.popBackStack() },
-                        onQuickAddItem = { name, qty, note, catId ->
-                            viewModel.addShoppingItem(list.id, catId, name, qty, note)
+                        onQuickAddItem = { name, qty, note, catId, price ->
+                            viewModel.addShoppingItem(list.id, catId, name, qty, note, estimatedPrice = price)
                         },
                         onOpenScanBarcode = {
+                            scannerMode = AppScannerMode.SHOPPING_LIST
                             scannerTargetListId = list.id
                             viewModel.clearScannedBarcode()
                             showBarcodeScanner = true
@@ -943,6 +1058,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         },
                         onDeleteItem = { viewModel.deleteShoppingItem(it) },
                         onClearCompleted = { viewModel.clearCompletedInList(list.id) },
+                        onClearCompletedWithTrip = { saveTrip, storeName, finalAmount, notes ->
+                            viewModel.clearCompletedAndLogTrip(list.id, saveTrip, storeName, finalAmount, notes)
+                        },
                         onSaveCategoryOrder = { viewModel.updateCategoryOrder(it) },
                         onShareList = {
                             viewModel.prepareShare(list) { shared ->
@@ -1190,17 +1308,55 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     }
 
     if (showBarcodeScanner) {
+        var pantryScanPaused by remember { mutableStateOf(false) }
+        val scannerTitle = when (scannerMode) {
+            AppScannerMode.SHOPPING_LIST -> "Scan Product Barcode"
+            AppScannerMode.PANTRY_SCAN_IN -> "Scan Into Pantry (+)"
+            AppScannerMode.PANTRY_SCAN_OUT -> "Scan Out of Pantry (-)"
+        }
+        val scannerSubtitle = when (scannerMode) {
+            AppScannerMode.SHOPPING_LIST -> "Point your camera at an item barcode to add it"
+            AppScannerMode.PANTRY_SCAN_IN -> "Scan a product to add or restock in your Pantry"
+            AppScannerMode.PANTRY_SCAN_OUT -> "Scan an item to subtract 1 from your Pantry"
+        }
         BarcodeScannerDialog(
-            title = "Scan Product Barcode",
-            subtitle = "Point your camera at an item barcode to add it",
-            isPaused = isLookingUpBarcode || scannedBarcodeResult != null,
+            title = scannerTitle,
+            subtitle = scannerSubtitle,
+            isPaused = pantryScanPaused || isLookingUpBarcode || scannedBarcodeResult != null || showPantrySheet,
             isLookingUp = isLookingUpBarcode,
             onDismiss = {
                 showBarcodeScanner = false
                 viewModel.clearScannedBarcode()
             },
             onBarcodeDetected = { rawValue, _ ->
-                viewModel.lookupBarcode(rawValue)
+                when (scannerMode) {
+                    AppScannerMode.SHOPPING_LIST -> viewModel.lookupBarcode(rawValue)
+                    AppScannerMode.PANTRY_SCAN_IN -> {
+                        pantryScanPaused = true
+                        scope.launch {
+                            val existingPantry = viewModel.findPantryItemByBarcode(rawValue)
+                            if (existingPantry != null) {
+                                viewModel.adjustPantryQuantity(existingPantry, 1.0)
+                                showBarcodeScanner = false
+                                snackbarHostState.showSnackbar(
+                                    "+1 ${existingPantry.name} (${ZarMoney.formatQty(existingPantry.quantity + 1.0, existingPantry.unit)})"
+                                )
+                            } else {
+                                val lookup = viewModel.lookupBarcodeDirect(rawValue)
+                                editingPantryItem = null
+                                pantryPrefilledName = lookup.suggestedName
+                                pantryPrefilledBarcode = lookup.barcode
+                                showBarcodeScanner = false
+                                showPantrySheet = true
+                            }
+                            pantryScanPaused = false
+                        }
+                    }
+                    AppScannerMode.PANTRY_SCAN_OUT -> {
+                        showBarcodeScanner = false
+                        viewModel.scanOutPantryBarcode(rawValue)
+                    }
+                }
             }
         )
     }
@@ -1214,10 +1370,11 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             history = history,
             isAdmin = isAdmin,
             showListSelector = scannerTargetListId == null || currentRoute != "list/{listId}",
+            showPriceField = showItemPrices,
             onDismiss = {
                 viewModel.clearScannedBarcode()
             },
-            onConfirm = { barcode, name, qty, catId, brand, source, targetListId, saveAsRegular, scanNext ->
+            onConfirm = { barcode, name, qty, catId, brand, source, targetListId, saveAsRegular, estimatedPrice, scanNext ->
                 viewModel.confirmScannedItem(
                     barcode = barcode,
                     name = name,
@@ -1226,12 +1383,52 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     brand = brand,
                     source = source,
                     listId = targetListId,
-                    saveAsRegular = saveAsRegular
+                    saveAsRegular = saveAsRegular,
+                    estimatedPrice = estimatedPrice
                 )
                 viewModel.clearScannedBarcode()
                 if (!scanNext) {
                     showBarcodeScanner = false
                 }
+            }
+        )
+    }
+
+    if (showPantrySheet) {
+        AddEditPantryItemSheet(
+            initialItem = editingPantryItem,
+            prefilledName = pantryPrefilledName,
+            prefilledBarcode = pantryPrefilledBarcode,
+            lists = lists,
+            onDismiss = {
+                showPantrySheet = false
+                editingPantryItem = null
+                pantryPrefilledName = ""
+                pantryPrefilledBarcode = null
+            },
+            onSave = { name, area, qty, unit, threshold, expiry, barcode, defaultListId, notes, isShared ->
+                viewModel.savePantryItem(
+                    existingId = editingPantryItem?.id,
+                    name = name,
+                    storageArea = area,
+                    quantity = qty,
+                    unit = unit,
+                    lowStockThreshold = threshold,
+                    expiryDate = expiry,
+                    barcode = barcode,
+                    defaultListId = defaultListId,
+                    notes = notes,
+                    isShared = isShared
+                )
+                showPantrySheet = false
+                editingPantryItem = null
+                pantryPrefilledName = ""
+                pantryPrefilledBarcode = null
+            },
+            onDelete = { toDelete ->
+                viewModel.deletePantryItem(toDelete)
+                showPantrySheet = false
+                editingPantryItem = null
             }
         )
     }

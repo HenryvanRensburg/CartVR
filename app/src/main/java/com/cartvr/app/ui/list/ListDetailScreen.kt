@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -88,6 +89,8 @@ import com.cartvr.app.data.local.entity.RegularItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.domain.SmartItemParser
+import com.cartvr.app.domain.ZarMoney
+import com.cartvr.app.ui.budget.ClearCompletedCheckoutDialog
 import com.cartvr.app.ui.components.EditItemSheet
 import com.cartvr.app.ui.loyalty.LinkedCardsPickerSheet
 import com.cartvr.app.ui.loyalty.LoyaltyCardDisplayDialog
@@ -112,8 +115,9 @@ fun ListDetailScreen(
     defaultKeepAwakeOnList: Boolean = false,
     keepAwakeInLiveMode: Boolean = true,
     liveModeEnabled: Boolean = false,
+    showItemPrices: Boolean = true,
     onBack: () -> Unit,
-    onQuickAddItem: (name: String, quantity: String?, note: String?, categoryId: String?) -> Unit,
+    onQuickAddItem: (name: String, quantity: String?, note: String?, categoryId: String?, estimatedPrice: Double?) -> Unit,
     onOpenScanBarcode: () -> Unit = {},
     onOpenVoiceAdd: () -> Unit = {},
     onOpenPasteImport: () -> Unit = {},
@@ -123,6 +127,7 @@ fun ListDetailScreen(
     onUpdateItem: (updated: ShoppingItemEntity, categoryChanged: Boolean) -> Unit,
     onDeleteItem: (ShoppingItemEntity) -> Unit,
     onClearCompleted: () -> Unit,
+    onClearCompletedWithTrip: (saveTrip: Boolean, storeName: String, finalAmount: Double?, notes: String?) -> Unit = { _, _, _, _ -> onClearCompleted() },
     onSaveCategoryOrder: (List<CategoryEntity>) -> Unit,
     onShareList: () -> Unit,
     onMakePrivate: () -> Unit,
@@ -158,15 +163,21 @@ fun ListDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMakePrivateConfirm by remember { mutableStateOf(false) }
     var showLeaveConfirm by remember { mutableStateOf(false) }
+    var showClearCheckoutDialog by remember { mutableStateOf(false) }
 
     // Bottom Quick-Add bar state
     var inputText by remember { mutableStateOf("") }
     var showExtrasRow by remember { mutableStateOf(false) }
     var extraQty by remember { mutableStateOf("") }
+    var extraPrice by remember { mutableStateOf("") }
     var extraNote by remember { mutableStateOf("") }
 
     val unchecked = items.filter { !it.isChecked }.sortedBy { it.name.lowercase() }
     val checked = items.filter { it.isChecked }.sortedBy { it.name.lowercase() }
+
+    val checkedTotal = remember(checked) { ZarMoney.sumZar(checked.map { it.estimatedPrice }) }
+    val estimatedListTotal = remember(items) { ZarMoney.sumZar(items.map { it.estimatedPrice }) }
+    val hasAnyPrices = remember(items) { items.any { (it.estimatedPrice ?: 0.0) > 0.0 } }
 
     val groupedUnchecked = remember(unchecked, categories) {
         val grouped = unchecked.groupBy { it.categoryId }
@@ -220,13 +231,15 @@ fun ListDetailScreen(
         val parsed = SmartItemParser.parse(raw, categories, history)
         val finalQty = extraQty.trim().ifBlank { null } ?: parsed.quantity
         val finalNote = extraNote.trim().ifBlank { null } ?: parsed.note
+        val finalPrice = ZarMoney.parseZarInput(extraPrice)
         val fallbackCategoryId = parsed.suggestedCategoryId
             ?: categories.firstOrNull { it.name.equals("Other", ignoreCase = true) }?.id
             ?: categories.lastOrNull()?.id
 
-        onQuickAddItem(parsed.name, finalQty, finalNote, fallbackCategoryId)
+        onQuickAddItem(parsed.name, finalQty, finalNote, fallbackCategoryId, finalPrice)
         inputText = ""
         extraQty = ""
+        extraPrice = ""
         extraNote = ""
     }
 
@@ -336,7 +349,7 @@ fun ListDetailScreen(
                                     leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                                     onClick = {
                                         menuExpanded = false
-                                        onClearCompleted()
+                                        showClearCheckoutDialog = true
                                     }
                                 )
                             }
@@ -390,34 +403,67 @@ fun ListDetailScreen(
             )
         },
         bottomBar = {
-            BottomQuickAddBar(
-                inputText = inputText,
-                onInputChange = { inputText = it },
-                showExtrasRow = showExtrasRow,
-                onToggleExtras = { showExtrasRow = !showExtrasRow },
-                extraQty = extraQty,
-                onExtraQtyChange = { extraQty = it },
-                extraNote = extraNote,
-                onExtraNoteChange = { extraNote = it },
-                suggestions = suggestions,
-                onSuggestionClick = { suggestion ->
-                    val resolvedCategory = suggestion.categoryId
-                        ?: SmartItemParser.parse(suggestion.displayName, categories, history).suggestedCategoryId
-                        ?: categories.lastOrNull()?.id
-                    onQuickAddItem(
-                        suggestion.displayName,
-                        extraQty.trim().ifBlank { null } ?: suggestion.defaultQuantity,
-                        extraNote.trim().ifBlank { null },
-                        resolvedCategory
-                    )
-                    inputText = ""
-                    extraQty = ""
-                    extraNote = ""
-                },
-                onOpenScanBarcode = onOpenScanBarcode,
-                onOpenVoiceAdd = onOpenVoiceAdd,
-                onSubmit = { submitQuickAdd() }
-            )
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (showItemPrices && hasAnyPrices) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "In Trolley: ${ZarMoney.formatZar(checkedTotal, alwaysShowCents = true)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "Est. Total: ${ZarMoney.formatZar(estimatedListTotal, alwaysShowCents = true)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+                BottomQuickAddBar(
+                    inputText = inputText,
+                    onInputChange = { inputText = it },
+                    showExtrasRow = showExtrasRow,
+                    onToggleExtras = { showExtrasRow = !showExtrasRow },
+                    extraQty = extraQty,
+                    onExtraQtyChange = { extraQty = it },
+                    showPriceField = showItemPrices,
+                    extraPrice = extraPrice,
+                    onExtraPriceChange = { extraPrice = it },
+                    extraNote = extraNote,
+                    onExtraNoteChange = { extraNote = it },
+                    suggestions = suggestions,
+                    onSuggestionClick = { suggestion ->
+                        val resolvedCategory = suggestion.categoryId
+                            ?: SmartItemParser.parse(suggestion.displayName, categories, history).suggestedCategoryId
+                            ?: categories.lastOrNull()?.id
+                        onQuickAddItem(
+                            suggestion.displayName,
+                            extraQty.trim().ifBlank { null } ?: suggestion.defaultQuantity,
+                            extraNote.trim().ifBlank { null },
+                            resolvedCategory,
+                            ZarMoney.parseZarInput(extraPrice)
+                        )
+                        inputText = ""
+                        extraQty = ""
+                        extraPrice = ""
+                        extraNote = ""
+                    },
+                    onOpenScanBarcode = onOpenScanBarcode,
+                    onOpenVoiceAdd = onOpenVoiceAdd,
+                    onSubmit = { submitQuickAdd() }
+                )
+            }
         },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
@@ -469,6 +515,7 @@ fun ListDetailScreen(
                 items(catItems, key = { it.id }) { item ->
                     ShoppingItemRow(
                         item = item,
+                        showItemPrice = showItemPrices,
                         onToggle = { onToggleChecked(item) },
                         onClickText = { editingItem = item },
                         onDelete = { onDeleteItem(item) }
@@ -512,6 +559,7 @@ fun ListDetailScreen(
                         AnimatedVisibility(visible = true) {
                             ShoppingItemRow(
                                 item = item,
+                                showItemPrice = showItemPrices,
                                 onToggle = { onToggleChecked(item) },
                                 onClickText = { editingItem = item },
                                 onDelete = { onDeleteItem(item) }
@@ -533,10 +581,29 @@ fun ListDetailScreen(
             item = current,
             categories = categories,
             existingItemNames = otherItemNames,
+            showPriceField = showItemPrices,
             onDismiss = { editingItem = null },
             onSave = { updated, categoryChanged ->
                 onUpdateItem(updated, categoryChanged)
                 editingItem = null
+            }
+        )
+    }
+
+    if (showClearCheckoutDialog) {
+        ClearCompletedCheckoutDialog(
+            listName = list.name,
+            itemCount = checked.size,
+            estimatedCheckedTotal = checkedTotal,
+            listIsShared = list.isShared,
+            onDismiss = { showClearCheckoutDialog = false },
+            onClearWithoutSaving = {
+                showClearCheckoutDialog = false
+                onClearCompletedWithTrip(false, list.name, null, null)
+            },
+            onClearAndSaveTrip = { storeName, finalAmount, notes ->
+                showClearCheckoutDialog = false
+                onClearCompletedWithTrip(true, storeName, finalAmount, notes)
             }
         )
     }
@@ -653,6 +720,9 @@ private fun BottomQuickAddBar(
     onToggleExtras: () -> Unit,
     extraQty: String,
     onExtraQtyChange: (String) -> Unit,
+    showPriceField: Boolean,
+    extraPrice: String,
+    onExtraPriceChange: (String) -> Unit,
     extraNote: String,
     onExtraNoteChange: (String) -> Unit,
     suggestions: List<SuggestionCandidate>,
@@ -706,7 +776,7 @@ private fun BottomQuickAddBar(
                 }
             }
 
-            // Optional Inline Qty + Note Row
+            // Optional Inline Qty + Price + Note Row
             AnimatedVisibility(visible = showExtrasRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -715,17 +785,29 @@ private fun BottomQuickAddBar(
                     OutlinedTextField(
                         value = extraQty,
                         onValueChange = onExtraQtyChange,
-                        placeholder = { Text("Qty (e.g. 2x)") },
+                        placeholder = { Text("Qty") },
                         singleLine = true,
-                        modifier = Modifier.weight(0.36f),
+                        modifier = Modifier.weight(if (showPriceField) 0.28f else 0.36f),
                         shape = RoundedCornerShape(12.dp)
                     )
+                    if (showPriceField) {
+                        OutlinedTextField(
+                            value = extraPrice,
+                            onValueChange = onExtraPriceChange,
+                            placeholder = { Text("R") },
+                            prefix = { Text("R") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(0.28f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
                     OutlinedTextField(
                         value = extraNote,
                         onValueChange = onExtraNoteChange,
-                        placeholder = { Text("Note (e.g. low-fat)") },
+                        placeholder = { Text("Note") },
                         singleLine = true,
-                        modifier = Modifier.weight(0.64f),
+                        modifier = Modifier.weight(if (showPriceField) 0.44f else 0.64f),
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
@@ -804,6 +886,7 @@ private fun BottomQuickAddBar(
 @Composable
 private fun ShoppingItemRow(
     item: ShoppingItemEntity,
+    showItemPrice: Boolean,
     onToggle: () -> Unit,
     onClickText: () -> Unit,
     onDelete: () -> Unit
@@ -888,6 +971,21 @@ private fun ShoppingItemRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            val priceValue = item.estimatedPrice
+            if (showItemPrice && priceValue != null && priceValue > 0.0) {
+                Text(
+                    text = ZarMoney.formatZar(priceValue, alwaysShowCents = true),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (item.isChecked) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    modifier = Modifier.padding(end = 2.dp)
+                )
             }
 
             IconButton(onClick = onDelete) {

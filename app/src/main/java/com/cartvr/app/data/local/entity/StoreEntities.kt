@@ -16,6 +16,7 @@ data class ProductBarcodeEntity(
     val defaultQuantity: String? = null,
     val categoryName: String? = null,
     val brand: String? = null,
+    val lastPrice: Double? = null,
     val source: String = "manual",
     val createdBy: String? = null,
     val createdAt: String,

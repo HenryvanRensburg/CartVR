@@ -68,6 +68,7 @@ import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.sync.SyncState
 import com.cartvr.app.domain.CalendarRecurrence
+import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.calendar.CalendarVisuals
 import com.cartvr.app.ui.components.ListVisuals
 import com.cartvr.app.ui.components.SyncStatusPill
@@ -88,10 +89,16 @@ fun FamilyDashboardScreen(
     tasks: List<TaskEntity>,
     calendarEvents: List<CalendarEventEntity>,
     profiles: List<HouseholdProfileEntity>,
+    monthlySpendThisMonth: Double = 0.0,
+    monthlyBudget: Double? = null,
+    showItemPrices: Boolean = true,
+    lowPantryCount: Int = 0,
     onToggleTheme: (Boolean) -> Unit,
     onSyncClick: () -> Unit,
     onOpenShoppingTab: () -> Unit,
     onOpenShoppingList: (ShoppingListEntity) -> Unit,
+    onOpenBudget: () -> Unit = {},
+    onOpenPantryTab: () -> Unit = {},
     onOpenTasksTab: () -> Unit,
     onToggleTaskDone: (TaskEntity) -> Unit,
     onOpenTask: (TaskEntity) -> Unit,
@@ -517,6 +524,48 @@ fun FamilyDashboardScreen(
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    val showSpendChip = showItemPrices && (monthlySpendThisMonth > 0.0 || monthlyBudget != null)
+                    if (showSpendChip || lowPantryCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (showSpendChip) {
+                                val budgetSuffix = monthlyBudget?.let { " / ${ZarMoney.formatZar(it)}" }.orEmpty()
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.clickable(onClick = onOpenBudget)
+                                ) {
+                                    Text(
+                                        text = "This Month: ${ZarMoney.formatZar(monthlySpendThisMonth)}$budgetSuffix",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                            if (lowPantryCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier.clickable(onClick = onOpenPantryTab)
+                                ) {
+                                    Text(
+                                        text = "Pantry Running Low ($lowPantryCount)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
                                 }
                             }
                         }
