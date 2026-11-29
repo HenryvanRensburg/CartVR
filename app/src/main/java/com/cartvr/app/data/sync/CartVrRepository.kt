@@ -1,7 +1,9 @@
 package com.cartvr.app.data.sync
 
 import android.content.Context
+import android.net.Uri
 import com.cartvr.app.data.local.dao.CartVrDao
+import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao
 import com.cartvr.app.data.local.dao.OrganizerDao
 import com.cartvr.app.data.local.dao.StoreDao
@@ -12,13 +14,17 @@ import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
+import com.cartvr.app.data.local.entity.LogbookEntryEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
 import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
+import com.cartvr.app.data.local.entity.PinboardNoteEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
 import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
+import com.cartvr.app.data.local.entity.ReusableChecklistEntity
+import com.cartvr.app.data.local.entity.ReusableChecklistItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.SyncStatus
@@ -47,14 +53,18 @@ import com.cartvr.app.data.remote.dto.InvitePreviewResponse
 import com.cartvr.app.data.remote.dto.ItemHistoryDto
 import com.cartvr.app.data.remote.dto.ItemPriceMemoryDto
 import com.cartvr.app.data.remote.dto.ListMemberDto
+import com.cartvr.app.data.remote.dto.LogbookEntryDto
 import com.cartvr.app.data.remote.dto.LoyaltyCardDto
 import com.cartvr.app.data.remote.dto.MealPlanEntryDto
 import com.cartvr.app.data.remote.dto.PantryItemDto
+import com.cartvr.app.data.remote.dto.PinboardNoteDto
 import com.cartvr.app.data.remote.dto.ProductBarcodeDto
 import com.cartvr.app.data.remote.dto.ProfileDto
 import com.cartvr.app.data.remote.dto.RecipeDto
 import com.cartvr.app.data.remote.dto.RecipeIngredientDto
 import com.cartvr.app.data.remote.dto.RegularItemDto
+import com.cartvr.app.data.remote.dto.ReusableChecklistDto
+import com.cartvr.app.data.remote.dto.ReusableChecklistItemDto
 import com.cartvr.app.data.remote.dto.ShoppingItemDto
 import com.cartvr.app.data.remote.dto.ShoppingListDto
 import com.cartvr.app.data.remote.dto.TaskDto
@@ -62,6 +72,7 @@ import com.cartvr.app.data.remote.dto.TaskListDto
 import com.cartvr.app.data.remote.dto.TaskSubtaskDto
 import com.cartvr.app.data.remote.dto.toDto
 import com.cartvr.app.data.remote.dto.toEntity
+import com.cartvr.app.data.storage.LogbookPhotoManager
 import com.cartvr.app.domain.CalendarRecurrence
 import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedItemInput
@@ -98,6 +109,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.File
 import java.security.SecureRandom
 import java.time.Instant
 import java.time.LocalDate
@@ -170,6 +182,7 @@ class CartVrRepository(
     private val organizerDao: OrganizerDao,
     private val storeDao: StoreDao,
     private val kitchenDao: KitchenDao,
+    private val householdDao: HouseholdDao,
     private val prefs: AppPreferences,
     private val networkMonitor: NetworkMonitor,
     private val notificationBundler: NotificationBundler? = null,
@@ -177,6 +190,7 @@ class CartVrRepository(
 ) {
     private val supabase = SupabaseProvider.client
     private val familyApi = FamilyApiClient()
+    val photoManager: LogbookPhotoManager? = appContext?.let { LogbookPhotoManager(it) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     private val random = SecureRandom()
@@ -201,7 +215,9 @@ class CartVrRepository(
 
     val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
     val sessionStatus: Flow<SessionStatus> = supabase.auth.sessionStatus
+    val userRole: Flow<String> = prefs.userRole
     val isAdmin: Flow<Boolean> = prefs.isAdmin
+    val isKid: Flow<Boolean> = prefs.isKid
     val displayName: Flow<String?> = prefs.displayName
 
     val lists: Flow<List<ShoppingListEntity>> = dao.observeActiveLists()
@@ -224,6 +240,10 @@ class CartVrRepository(
     val recipes: Flow<List<RecipeEntity>> = kitchenDao.observeActiveRecipes()
     val recipeIngredients: Flow<List<RecipeIngredientEntity>> = kitchenDao.observeActiveRecipeIngredients()
     val mealPlanEntries: Flow<List<MealPlanEntryEntity>> = kitchenDao.observeActiveMealPlanEntries()
+    val reusableChecklists: Flow<List<ReusableChecklistEntity>> = householdDao.observeActiveChecklists()
+    val reusableChecklistItems: Flow<List<ReusableChecklistItemEntity>> = householdDao.observeActiveChecklistItems()
+    val logbookEntries: Flow<List<LogbookEntryEntity>> = householdDao.observeActiveLogbookEntries()
+    val pinboardNotes: Flow<List<PinboardNoteEntity>> = householdDao.observeActivePinboardNotes()
     val monthlyGroceryBudget: Flow<Double?> = prefs.monthlyGroceryBudget
 
     fun observeListItems(listId: String): Flow<List<ShoppingItemEntity>> =
@@ -315,6 +335,8 @@ class CartVrRepository(
         storeDao.clearProductBarcodes()
         storeDao.clearLoyaltyCards()
         kitchenDao.clearAll()
+        householdDao.clearAll()
+        photoManager?.clearAllCachedPhotos()
         prefs.clearSessionData()
         refreshWidgetsAsync()
     }
@@ -369,15 +391,19 @@ class CartVrRepository(
                 id = first.householdId,
                 name = first.households?.name ?: "Janse van Rensburg"
             )
-            runCatching {
-                val budgetDto = supabase.postgrest["households"]
-                    .select(columns = Columns.raw("id, name, monthly_grocery_budget")) {
-                        filter { eq("id", first.householdId) }
+            if (first.role == "kid") {
+                prefs.setMonthlyGroceryBudget(null)
+            } else {
+                runCatching {
+                    val budgetDto = supabase.postgrest["households"]
+                        .select(columns = Columns.raw("id, name, monthly_grocery_budget")) {
+                            filter { eq("id", first.householdId) }
+                        }
+                        .decodeList<HouseholdBudgetDto>()
+                        .firstOrNull()
+                    if (budgetDto != null) {
+                        prefs.setMonthlyGroceryBudget(budgetDto.monthlyGroceryBudget)
                     }
-                    .decodeList<HouseholdBudgetDto>()
-                    .firstOrNull()
-                if (budgetDto != null) {
-                    prefs.setMonthlyGroceryBudget(budgetDto.monthlyGroceryBudget)
                 }
             }
             val profile = runCatching {
@@ -593,6 +619,51 @@ class CartVrRepository(
             supabase.postgrest["meal_plan_entries"].upsert(pendingMealPlans.map { it.toDto() })
             kitchenDao.upsertMealPlanEntries(pendingMealPlans.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
+
+        val pendingChecklists = householdDao.getPendingChecklists()
+        if (pendingChecklists.isNotEmpty()) {
+            supabase.postgrest["reusable_checklists"].upsert(pendingChecklists.map { it.toDto() })
+            householdDao.upsertChecklists(pendingChecklists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
+
+        val pendingChecklistItems = householdDao.getPendingChecklistItems()
+        if (pendingChecklistItems.isNotEmpty()) {
+            supabase.postgrest["reusable_checklist_items"].upsert(pendingChecklistItems.map { it.toDto() })
+            householdDao.upsertChecklistItems(pendingChecklistItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
+
+        val pendingLogbook = householdDao.getPendingLogbookEntries()
+        for (entry in pendingLogbook) {
+            var photoUploadOk = true
+            if (entry.photoPendingUpload && !entry.photoPath.isNullOrBlank() && entry.deletedAt == null) {
+                photoUploadOk = photoManager?.uploadPhoto(entry.photoPath, entry.id)?.isSuccess == true
+            }
+            if (!photoUploadOk) {
+                continue
+            }
+
+            if (entry.deletedAt != null && !entry.photoPath.isNullOrBlank()) {
+                photoManager?.deleteRemotePhoto(entry.photoPath)
+            }
+            if (!entry.previousRemotePhotoPath.isNullOrBlank() && entry.previousRemotePhotoPath != entry.photoPath) {
+                photoManager?.deleteRemotePhoto(entry.previousRemotePhotoPath)
+            }
+
+            supabase.postgrest["logbook_entries"].upsert(entry.toDto())
+            householdDao.upsertLogbookEntry(
+                entry.copy(
+                    photoPendingUpload = false,
+                    previousRemotePhotoPath = null,
+                    syncStatus = SyncStatus.SYNCED
+                )
+            )
+        }
+
+        val pendingPinboard = householdDao.getPendingPinboardNotes()
+        if (pendingPinboard.isNotEmpty()) {
+            supabase.postgrest["pinboard_notes"].upsert(pendingPinboard.map { it.toDto() })
+            householdDao.upsertPinboardNotes(pendingPinboard.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        }
     }
 
     private suspend fun pullRemoteData(userId: String, householdId: String?) {
@@ -798,6 +869,77 @@ class CartVrRepository(
             kitchenDao.upsertMealPlanEntries(remoteMealPlans)
         }
 
+        val remoteChecklists = supabase.postgrest["reusable_checklists"]
+            .select()
+            .decodeList<ReusableChecklistDto>()
+            .map { it.toEntity() }
+        val activeChecklistIds = remoteChecklists.map { it.id }
+        if (activeChecklistIds.isEmpty()) {
+            householdDao.pruneAllSyncedChecklists()
+        } else {
+            householdDao.pruneSyncedChecklistsNotIn(activeChecklistIds)
+            householdDao.upsertChecklists(remoteChecklists)
+        }
+
+        val remoteChecklistItems = supabase.postgrest["reusable_checklist_items"]
+            .select()
+            .decodeList<ReusableChecklistItemDto>()
+            .map { it.toEntity() }
+        val activeChecklistItemIds = remoteChecklistItems.map { it.id }
+        if (activeChecklistItemIds.isEmpty()) {
+            householdDao.pruneAllSyncedChecklistItems()
+        } else {
+            householdDao.pruneSyncedChecklistItemsNotIn(activeChecklistItemIds)
+            householdDao.upsertChecklistItems(remoteChecklistItems)
+        }
+
+        val isKidAccount = prefs.isKid.first()
+        if (isKidAccount) {
+            householdDao.clearLogbookEntries()
+            householdDao.clearPinboardNotes()
+            kitchenDao.clearGroceryTrips()
+            storeDao.clearLoyaltyCards()
+            photoManager?.clearAllCachedPhotos()
+        } else {
+            val remoteLogbookDtos = supabase.postgrest["logbook_entries"]
+                .select()
+                .decodeList<LogbookEntryDto>()
+            val pendingLogbookMap = householdDao.getPendingLogbookEntries().associateBy { it.id }
+            val existingLogbookMap = householdDao.observeActiveLogbookEntries().first().associateBy { it.id }
+            val remoteLogbookEntities = remoteLogbookDtos.mapNotNull { dto ->
+                if (dto.id in pendingLogbookMap) {
+                    null
+                } else {
+                    val prev = existingLogbookMap[dto.id]
+                    if (prev != null && prev.photoPath != dto.photoPath) {
+                        photoManager?.deleteLocalPhoto(dto.id)
+                    }
+                    dto.toEntity()
+                }
+            }
+            val activeLogbookIds = remoteLogbookDtos.map { it.id }
+            if (activeLogbookIds.isEmpty()) {
+                householdDao.pruneAllSyncedLogbookEntries()
+            } else {
+                householdDao.pruneSyncedLogbookEntriesNotIn(activeLogbookIds)
+                if (remoteLogbookEntities.isNotEmpty()) {
+                    householdDao.upsertLogbookEntries(remoteLogbookEntities)
+                }
+            }
+
+            val remotePinboard = supabase.postgrest["pinboard_notes"]
+                .select()
+                .decodeList<PinboardNoteDto>()
+                .map { it.toEntity() }
+            val activePinboardIds = remotePinboard.map { it.id }
+            if (activePinboardIds.isEmpty()) {
+                householdDao.pruneAllSyncedPinboardNotes()
+            } else {
+                householdDao.pruneSyncedPinboardNotesNotIn(activePinboardIds)
+                householdDao.upsertPinboardNotes(remotePinboard)
+            }
+        }
+
         rescheduleRemindersAsync()
     }
 
@@ -871,6 +1013,18 @@ class CartVrRepository(
             val mealPlanChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                 table = "meal_plan_entries"
             }
+            val checklistChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "reusable_checklists"
+            }
+            val checklistItemChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "reusable_checklist_items"
+            }
+            val logbookChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "logbook_entries"
+            }
+            val pinboardChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
+                table = "pinboard_notes"
+            }
 
             realtimeJob?.cancel()
             realtimeJob = scope.launch {
@@ -927,6 +1081,18 @@ class CartVrRepository(
                 }
                 launch {
                     mealPlanChanges.collect { action -> handleMealPlanRealtime(action) }
+                }
+                launch {
+                    checklistChanges.collect { action -> handleChecklistRealtime(action) }
+                }
+                launch {
+                    checklistItemChanges.collect { action -> handleChecklistItemRealtime(action) }
+                }
+                launch {
+                    logbookChanges.collect { action -> handleLogbookRealtime(action) }
+                }
+                launch {
+                    pinboardChanges.collect { action -> handlePinboardRealtime(action) }
                 }
             }
 
@@ -1473,6 +1639,109 @@ class CartVrRepository(
             is PostgresAction.Delete -> {
                 val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
                 kitchenDao.hardDeleteMealPlanEntry(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleChecklistRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<ReusableChecklistDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<ReusableChecklistDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    householdDao.deleteItemsByChecklistId(dto.id)
+                    householdDao.hardDeleteChecklist(dto.id)
+                } else {
+                    householdDao.upsertChecklist(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                householdDao.deleteItemsByChecklistId(id)
+                householdDao.hardDeleteChecklist(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleChecklistItemRealtime(action: PostgresAction) {
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<ReusableChecklistItemDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<ReusableChecklistItemDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    householdDao.hardDeleteChecklistItem(dto.id)
+                } else {
+                    householdDao.upsertChecklistItem(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                householdDao.hardDeleteChecklistItem(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handleLogbookRealtime(action: PostgresAction) {
+        if (prefs.isKid.first()) return
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<LogbookEntryDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<LogbookEntryDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    photoManager?.deleteLocalPhoto(dto.id)
+                    householdDao.hardDeleteLogbookEntry(dto.id)
+                } else {
+                    val existing = householdDao.getLogbookEntryById(dto.id)
+                    if (existing?.photoPendingUpload == true) return
+                    if (existing != null && existing.photoPath != dto.photoPath) {
+                        photoManager?.deleteLocalPhoto(dto.id)
+                    }
+                    householdDao.upsertLogbookEntry(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                photoManager?.deleteLocalPhoto(id)
+                householdDao.hardDeleteLogbookEntry(id)
+            }
+            else -> Unit
+        }
+    }
+
+    private suspend fun handlePinboardRealtime(action: PostgresAction) {
+        if (prefs.isKid.first()) return
+        when (action) {
+            is PostgresAction.Insert,
+            is PostgresAction.Update -> {
+                val dto = if (action is PostgresAction.Insert) {
+                    action.decodeRecord<PinboardNoteDto>()
+                } else {
+                    (action as PostgresAction.Update).decodeRecord<PinboardNoteDto>()
+                }
+                if (!dto.isShared && dto.ownerId != currentUserId()) {
+                    householdDao.hardDeletePinboardNote(dto.id)
+                } else {
+                    householdDao.upsertPinboardNote(dto.toEntity())
+                }
+            }
+            is PostgresAction.Delete -> {
+                val id = action.oldRecord["id"]?.toString()?.trim('"') ?: return
+                householdDao.hardDeletePinboardNote(id)
             }
             else -> Unit
         }
@@ -3448,6 +3717,404 @@ class CartVrRepository(
         val now = Instant.now().toString()
         kitchenDao.upsertMealPlanEntry(
             entry.copy(
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    // --- Reusable Trip & Event Checklists ---
+
+    suspend fun saveChecklist(
+        existingId: String? = null,
+        title: String,
+        category: String,
+        iconKey: String,
+        notes: String?,
+        isShared: Boolean
+    ): ReusableChecklistEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanTitle = normalizeName(title)
+        if (cleanTitle.isEmpty()) return null
+        val now = Instant.now().toString()
+        val existing = existingId?.let { householdDao.getChecklistById(it) }
+
+        val saved = if (existing != null) {
+            existing.copy(
+                title = cleanTitle,
+                category = category.trim().ifBlank { "Holiday & Travel" },
+                iconKey = iconKey.ifBlank { "luggage" },
+                notes = notes?.trim()?.ifBlank { null },
+                isShared = isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            ReusableChecklistEntity(
+                id = UUID.randomUUID().toString(),
+                householdId = householdId,
+                ownerId = userId,
+                title = cleanTitle,
+                category = category.trim().ifBlank { "Holiday & Travel" },
+                iconKey = iconKey.ifBlank { "luggage" },
+                notes = notes?.trim()?.ifBlank { null },
+                isShared = isShared,
+                lastResetAt = null,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        householdDao.upsertChecklist(saved)
+        if (existing != null && existing.isShared != isShared) {
+            householdDao.updateChecklistItemsShared(saved.id, isShared, now)
+        }
+        scope.launch { syncAll() }
+        return saved
+    }
+
+    suspend fun softDeleteChecklist(checklist: ReusableChecklistEntity) {
+        val now = Instant.now().toString()
+        val items = householdDao.getActiveItemsForChecklist(checklist.id)
+        if (items.isNotEmpty()) {
+            householdDao.upsertChecklistItems(
+                items.map {
+                    it.copy(
+                        updatedBy = currentUserId(),
+                        updatedAt = now,
+                        deletedAt = now,
+                        syncStatus = SyncStatus.PENDING_UPSERT
+                    )
+                }
+            )
+        }
+        householdDao.upsertChecklist(
+            checklist.copy(
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun saveChecklistItem(
+        checklist: ReusableChecklistEntity,
+        existingId: String? = null,
+        sectionName: String?,
+        title: String,
+        quantity: String?
+    ): ReusableChecklistItemEntity? {
+        val userId = currentUserId() ?: return null
+        val cleanTitle = normalizeName(title)
+        if (cleanTitle.isEmpty()) return null
+        val cleanSection = sectionName?.trim()?.ifBlank { null }
+        val cleanQty = quantity?.trim()?.ifBlank { null }
+        val now = Instant.now().toString()
+        val existing = existingId?.let { householdDao.getChecklistItemById(it) }
+        val currentCount = householdDao.getActiveItemsForChecklist(checklist.id).size
+
+        val saved = if (existing != null) {
+            existing.copy(
+                sectionName = cleanSection,
+                title = cleanTitle,
+                quantity = cleanQty,
+                isShared = checklist.isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            ReusableChecklistItemEntity(
+                id = UUID.randomUUID().toString(),
+                checklistId = checklist.id,
+                householdId = checklist.householdId,
+                ownerId = userId,
+                sectionName = cleanSection,
+                title = cleanTitle,
+                quantity = cleanQty,
+                isChecked = false,
+                sortOrder = currentCount,
+                isShared = checklist.isShared,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+        householdDao.upsertChecklistItem(saved)
+        scope.launch { syncAll() }
+        return saved
+    }
+
+    suspend fun toggleChecklistItem(item: ReusableChecklistItemEntity) {
+        val now = Instant.now().toString()
+        householdDao.upsertChecklistItem(
+            item.copy(
+                isChecked = !item.isChecked,
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun softDeleteChecklistItem(item: ReusableChecklistItemEntity) {
+        val now = Instant.now().toString()
+        householdDao.upsertChecklistItem(
+            item.copy(
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun resetChecklist(checklist: ReusableChecklistEntity) {
+        val now = Instant.now().toString()
+        val userId = currentUserId()
+        val items = householdDao.getActiveItemsForChecklist(checklist.id)
+        val resetItems = items.filter { it.isChecked }.map {
+            it.copy(
+                isChecked = false,
+                updatedBy = userId,
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+        if (resetItems.isNotEmpty()) {
+            householdDao.upsertChecklistItems(resetItems)
+        }
+        householdDao.upsertChecklist(
+            checklist.copy(
+                lastResetAt = now,
+                updatedBy = userId,
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    // --- Home, Car & Pet Logbook ---
+
+    suspend fun saveLogbookEntry(
+        existingId: String? = null,
+        category: String,
+        title: String,
+        subtitle: String?,
+        referenceCode: String?,
+        contactPhone: String?,
+        lastDate: String?,
+        nextDueDate: String?,
+        notes: String?,
+        isShared: Boolean,
+        newLocalPhotoUri: Uri? = null,
+        removePhoto: Boolean = false
+    ): LogbookEntryEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanTitle = normalizeName(title)
+        if (cleanTitle.isEmpty()) return null
+        val now = Instant.now().toString()
+        val existing = existingId?.let { householdDao.getLogbookEntryById(it) }
+        val entryId = existing?.id ?: UUID.randomUUID().toString()
+
+        var nextPhotoPath = existing?.photoPath
+        var nextPendingUpload = existing?.photoPendingUpload ?: false
+        var prevRemoteToDelete = existing?.previousRemotePhotoPath
+
+        if (removePhoto) {
+            photoManager?.deleteLocalPhoto(entryId)
+            if (!existing?.photoPath.isNullOrBlank()) {
+                prevRemoteToDelete = existing?.photoPath
+            }
+            nextPhotoPath = null
+            nextPendingUpload = false
+        } else if (newLocalPhotoUri != null) {
+            val cached = photoManager?.compressAndCachePhoto(newLocalPhotoUri, entryId)
+            if (cached != null) {
+                val targetRemotePath = "$householdId/$userId/$entryId.jpg"
+                if (!existing?.photoPath.isNullOrBlank() && existing?.photoPath != targetRemotePath) {
+                    prevRemoteToDelete = existing?.photoPath
+                }
+                nextPhotoPath = targetRemotePath
+                nextPendingUpload = true
+            }
+        }
+
+        val entry = if (existing != null) {
+            existing.copy(
+                category = category.trim().ifBlank { "home" },
+                title = cleanTitle,
+                subtitle = subtitle?.trim()?.ifBlank { null },
+                referenceCode = referenceCode?.trim()?.ifBlank { null },
+                contactPhone = contactPhone?.trim()?.ifBlank { null },
+                lastDate = lastDate?.trim()?.ifBlank { null },
+                nextDueDate = nextDueDate?.trim()?.ifBlank { null },
+                notes = notes?.trim()?.ifBlank { null },
+                photoPath = nextPhotoPath,
+                photoPendingUpload = nextPendingUpload,
+                previousRemotePhotoPath = prevRemoteToDelete,
+                isShared = isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            LogbookEntryEntity(
+                id = entryId,
+                householdId = householdId,
+                ownerId = userId,
+                category = category.trim().ifBlank { "home" },
+                title = cleanTitle,
+                subtitle = subtitle?.trim()?.ifBlank { null },
+                referenceCode = referenceCode?.trim()?.ifBlank { null },
+                contactPhone = contactPhone?.trim()?.ifBlank { null },
+                lastDate = lastDate?.trim()?.ifBlank { null },
+                nextDueDate = nextDueDate?.trim()?.ifBlank { null },
+                notes = notes?.trim()?.ifBlank { null },
+                photoPath = nextPhotoPath,
+                photoPendingUpload = nextPendingUpload,
+                previousRemotePhotoPath = prevRemoteToDelete,
+                isShared = isShared,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        householdDao.upsertLogbookEntry(entry)
+        scope.launch { syncAll() }
+        return entry
+    }
+
+    suspend fun softDeleteLogbookEntry(entry: LogbookEntryEntity) {
+        val now = Instant.now().toString()
+        photoManager?.deleteLocalPhoto(entry.id)
+        householdDao.upsertLogbookEntry(
+            entry.copy(
+                photoPendingUpload = false,
+                previousRemotePhotoPath = entry.photoPath ?: entry.previousRemotePhotoPath,
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                deletedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun ensureLogbookPhotoFile(entry: LogbookEntryEntity): File? {
+        val pm = photoManager ?: return null
+        val local = pm.localFileFor(entry.id)
+        if (local.exists() && local.length() > 0L) return local
+        val remote = entry.photoPath?.takeIf { it.isNotBlank() } ?: return null
+        return pm.ensureLocalPhotoDownloaded(entry.id, remote)
+    }
+
+    // --- Shared Family Pinboard ---
+
+    suspend fun savePinboardNote(
+        existingId: String? = null,
+        category: String,
+        title: String,
+        body: String,
+        copyValue: String?,
+        isPinned: Boolean,
+        colorHex: String,
+        isShared: Boolean
+    ): PinboardNoteEntity? {
+        val userId = currentUserId() ?: return null
+        val householdId = prefs.householdId.first()
+            ?: if (networkMonitor.isOnline.value) resolveHouseholdId(userId) else null
+        if (householdId.isNullOrBlank()) return null
+
+        val cleanTitle = normalizeName(title)
+        if (cleanTitle.isEmpty()) return null
+        val now = Instant.now().toString()
+        val existing = existingId?.let { householdDao.getPinboardNoteById(it) }
+
+        val note = if (existing != null) {
+            existing.copy(
+                category = category.trim().ifBlank { "General" },
+                title = cleanTitle,
+                body = body.trim(),
+                copyValue = copyValue?.trim()?.ifBlank { null },
+                isPinned = isPinned,
+                colorHex = colorHex.ifBlank { "#0D9488" },
+                isShared = isShared,
+                updatedBy = userId,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        } else {
+            PinboardNoteEntity(
+                id = UUID.randomUUID().toString(),
+                householdId = householdId,
+                ownerId = userId,
+                category = category.trim().ifBlank { "General" },
+                title = cleanTitle,
+                body = body.trim(),
+                copyValue = copyValue?.trim()?.ifBlank { null },
+                isPinned = isPinned,
+                colorHex = colorHex.ifBlank { "#0D9488" },
+                isShared = isShared,
+                updatedBy = userId,
+                createdAt = now,
+                updatedAt = now,
+                deletedAt = null,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        }
+
+        householdDao.upsertPinboardNote(note)
+        scope.launch { syncAll() }
+        return note
+    }
+
+    suspend fun togglePinboardPinned(note: PinboardNoteEntity) {
+        val now = Instant.now().toString()
+        householdDao.upsertPinboardNote(
+            note.copy(
+                isPinned = !note.isPinned,
+                updatedBy = currentUserId(),
+                updatedAt = now,
+                syncStatus = SyncStatus.PENDING_UPSERT
+            )
+        )
+        scope.launch { syncAll() }
+    }
+
+    suspend fun softDeletePinboardNote(note: PinboardNoteEntity) {
+        val now = Instant.now().toString()
+        householdDao.upsertPinboardNote(
+            note.copy(
                 updatedBy = currentUserId(),
                 updatedAt = now,
                 deletedAt = now,

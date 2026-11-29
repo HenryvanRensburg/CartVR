@@ -81,6 +81,10 @@ import com.cartvr.app.ui.components.UpdateDialog
 import com.cartvr.app.ui.family.ManageFamilyScreen
 import com.cartvr.app.ui.home.FamilyDashboardScreen
 import com.cartvr.app.ui.home.QuickAddShoppingItemDialog
+import com.cartvr.app.ui.household.ChecklistDetailScreen
+import com.cartvr.app.ui.household.HouseholdHubScreen
+import com.cartvr.app.ui.household.HouseholdTab
+import com.cartvr.app.ui.kids.KidsModeShell
 import com.cartvr.app.ui.list.ListDetailScreen
 import com.cartvr.app.ui.loyalty.LoyaltyWalletScreen
 import com.cartvr.app.ui.meals.MealPlanSlotSheet
@@ -182,6 +186,8 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val householdName by viewModel.householdName.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val adminPreviewKidMode by viewModel.adminPreviewKidMode.collectAsStateWithLifecycle()
+    val effectiveKidMode by viewModel.effectiveKidMode.collectAsStateWithLifecycle()
     val cachedDisplayName by viewModel.displayName.collectAsStateWithLifecycle()
     val resolvedDisplayName = cachedDisplayName ?: viewModel.userDisplayName()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
@@ -229,6 +235,10 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val recipes by viewModel.recipes.collectAsStateWithLifecycle()
     val recipeIngredients by viewModel.recipeIngredients.collectAsStateWithLifecycle()
     val mealPlanEntries by viewModel.mealPlanEntries.collectAsStateWithLifecycle()
+    val reusableChecklists by viewModel.reusableChecklists.collectAsStateWithLifecycle()
+    val reusableChecklistItems by viewModel.reusableChecklistItems.collectAsStateWithLifecycle()
+    val logbookEntries by viewModel.logbookEntries.collectAsStateWithLifecycle()
+    val pinboardNotes by viewModel.pinboardNotes.collectAsStateWithLifecycle()
     val actionableBanner by viewModel.actionableBanner.collectAsStateWithLifecycle()
     val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
     val pendingQuickAddEvent by viewModel.pendingQuickAddEvent.collectAsStateWithLifecycle()
@@ -409,6 +419,39 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         if (result == SnackbarResult.ActionPerformed) {
             viewModel.addPantryItemToShoppingList(banner.pantryItem)
         }
+    }
+
+    if (effectiveKidMode) {
+        KidsModeShell(
+            displayName = resolvedDisplayName,
+            currentUserId = viewModel.currentUserId(),
+            isAdminPreview = isAdmin && adminPreviewKidMode,
+            syncState = syncState,
+            themeMode = themeMode,
+            tasks = tasks,
+            subtasks = taskSubtasks,
+            events = calendarEvents,
+            profiles = householdProfiles,
+            lists = lists,
+            listMembers = listMembers,
+            allShoppingItems = allItems,
+            categories = categories,
+            regulars = regulars,
+            history = history,
+            onExitAdminPreview = { viewModel.setAdminPreviewKidMode(false) },
+            onToggleTheme = { isDark -> viewModel.toggleQuickTheme(isDark) },
+            onSyncClick = { viewModel.syncNow() },
+            onToggleTaskDone = { task ->
+                viewModel.setTaskStatus(task, if (task.status == "done") "todo" else "done")
+            },
+            onToggleSubtask = { sub -> viewModel.toggleSubtask(sub) },
+            onAddShoppingItem = { listId, catId, name, qty, note ->
+                viewModel.addShoppingItem(listId, catId, name, qty, note)
+            },
+            onToggleShoppingItemChecked = { item -> viewModel.toggleItemChecked(item) },
+            onSignOut = { viewModel.signOut() }
+        )
+        return
     }
 
     Scaffold(
@@ -703,6 +746,12 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onOpenRecipe = { recipeId ->
                         navController.navigate("recipe/$recipeId")
+                    },
+                    checklistCount = reusableChecklists.size,
+                    logbookCount = logbookEntries.size,
+                    pinboardCount = pinboardNotes.size,
+                    onOpenHouseholdHub = { tabKey ->
+                        navController.navigate("household/$tabKey")
                     }
                 )
             }
@@ -871,6 +920,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         taskEditorFolderId = task.taskListId
                         taskEditorInitialStatus = task.status
                         showTaskEditorSheet = true
+                    },
+                    onOpenChecklists = {
+                        navController.navigate("household/checklists")
                     }
                 )
             }
@@ -1015,7 +1067,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         scope.launch { snackbarHostState.showSnackbar("Syncing lists...") }
                     },
                     onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
-                    onSignOut = { viewModel.signOut() }
+                    onSignOut = { viewModel.signOut() },
+                    adminPreviewKidMode = adminPreviewKidMode,
+                    onAdminPreviewKidModeChanged = { viewModel.setAdminPreviewKidMode(it) }
                 )
             }
 
@@ -1081,6 +1135,100 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                 }
             }
 
+            composable(
+                route = "household/{tab}",
+                arguments = listOf(navArgument("tab") { type = NavType.StringType })
+            ) { entry ->
+                val tabKey = entry.arguments?.getString("tab")
+                HouseholdHubScreen(
+                    initialTab = HouseholdTab.fromRouteKey(tabKey),
+                    checklists = reusableChecklists,
+                    checklistItems = reusableChecklistItems,
+                    logbookEntries = logbookEntries,
+                    pinboardNotes = pinboardNotes,
+                    onBack = { navController.popBackStack() },
+                    onOpenChecklist = { checklist ->
+                        navController.navigate("checklist/${checklist.id}")
+                    },
+                    onSaveChecklist = { existingId, title, category, notes, isShared ->
+                        viewModel.saveChecklist(existingId, title, category, "luggage", notes, isShared) { saved ->
+                            if (existingId == null) {
+                                navController.navigate("checklist/${saved.id}")
+                            }
+                        }
+                    },
+                    onDeleteChecklist = { viewModel.deleteChecklist(it) },
+                    onSaveLogbookEntry = { existingId, category, title, subtitle, refCode, phone, lastDate, dueDate, notes, isShared, newPhotoUri, removePhoto ->
+                        viewModel.saveLogbookEntry(
+                            existingId = existingId,
+                            category = category,
+                            title = title,
+                            subtitle = subtitle,
+                            referenceCode = refCode,
+                            contactPhone = phone,
+                            lastDate = lastDate,
+                            nextDueDate = dueDate,
+                            notes = notes,
+                            isShared = isShared,
+                            newLocalPhotoUri = newPhotoUri,
+                            removePhoto = removePhoto
+                        )
+                    },
+                    onDeleteLogbookEntry = { viewModel.deleteLogbookEntry(it) },
+                    onLoadLogbookPhoto = { viewModel.loadLogbookPhoto(it) },
+                    onCreateCameraCaptureUri = { viewModel.createCameraCaptureUri() },
+                    onAddLogbookDueToCalendar = { viewModel.createCalendarEventFromLogbookDueDate(it) },
+                    onSavePinboardNote = { existingId, category, title, body, copyValue, isPinned, colorHex, isShared ->
+                        viewModel.savePinboardNote(
+                            existingId = existingId,
+                            category = category,
+                            title = title,
+                            body = body,
+                            copyValue = copyValue,
+                            isPinned = isPinned,
+                            colorHex = colorHex,
+                            isShared = isShared
+                        )
+                    },
+                    onTogglePinboardPinned = { viewModel.togglePinboardPinned(it) },
+                    onDeletePinboardNote = { viewModel.deletePinboardNote(it) },
+                    onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                )
+            }
+
+            composable(
+                route = "checklist/{checklistId}",
+                arguments = listOf(navArgument("checklistId") { type = NavType.StringType })
+            ) { entry ->
+                val checklistId = entry.arguments?.getString("checklistId") ?: return@composable
+                val checklist = reusableChecklists.firstOrNull { it.id == checklistId }
+                if (checklist != null) {
+                    val itemsForChecklist = reusableChecklistItems.filter { it.checklistId == checklist.id }
+                    ChecklistDetailScreen(
+                        checklist = checklist,
+                        items = itemsForChecklist,
+                        lists = lists,
+                        onBack = { navController.popBackStack() },
+                        onEditChecklist = { title, category, notes, isShared ->
+                            viewModel.saveChecklist(checklist.id, title, category, checklist.iconKey, notes, isShared)
+                        },
+                        onDeleteChecklist = {
+                            viewModel.deleteChecklist(checklist)
+                            navController.popBackStack()
+                        },
+                        onAddItem = { sectionName, title, qty ->
+                            viewModel.saveChecklistItem(checklist, null, sectionName, title, qty)
+                        },
+                        onToggleItem = { viewModel.toggleChecklistItem(it) },
+                        onDeleteItem = { viewModel.deleteChecklistItem(it) },
+                        onResetChecklist = { viewModel.resetChecklist(checklist) },
+                        onPushToShoppingList = { listId, selected ->
+                            viewModel.sendChecklistItemsToShoppingList(listId, selected)
+                        }
+                    )
+                }
+            }
+
             composable("loyalty_cards") {
                 LoyaltyWalletScreen(
                     cards = loyaltyCards,
@@ -1133,7 +1281,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     onUpdateRole = { member, newRole ->
                         viewModel.updateFamilyMemberRole(member, newRole)
                     },
-                    onRemoveMember = { member -> viewModel.removeFamilyMember(member) }
+                    onRemoveMember = { member -> viewModel.removeFamilyMember(member) },
+                    adminPreviewKidMode = adminPreviewKidMode,
+                    onToggleAdminPreviewKidMode = { viewModel.setAdminPreviewKidMode(it) }
                 )
             }
 

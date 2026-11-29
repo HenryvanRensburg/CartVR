@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -103,7 +104,8 @@ fun TasksHubScreen(
     onToggleFolderPrivacy: (TaskListEntity) -> Unit,
     onDeleteFolder: (TaskListEntity) -> Unit,
     onToggleTaskDone: (TaskEntity) -> Unit,
-    onTaskClick: (TaskEntity) -> Unit
+    onTaskClick: (TaskEntity) -> Unit,
+    onOpenChecklists: () -> Unit = {}
 ) {
     val isCurrentlyDark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -202,6 +204,18 @@ fun TasksHubScreen(
                         label = { Text("${filter.label} ($count)") }
                     )
                 }
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenChecklists,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Checklist,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = { Text("Trip Checklists") }
+                )
             }
         }
 

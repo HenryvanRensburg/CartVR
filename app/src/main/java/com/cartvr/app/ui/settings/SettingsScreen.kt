@@ -124,7 +124,9 @@ fun SettingsScreen(
     onManageFamily: () -> Unit,
     onSyncNow: () -> Unit,
     onCheckForUpdates: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    adminPreviewKidMode: Boolean = false,
+    onAdminPreviewKidModeChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -861,6 +863,28 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Rounded.GroupAdd, contentDescription = null)
                             Text("  Manage Family")
+                        }
+                        HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Preview Kids' View",
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                                Text(
+                                    text = "Temporarily switch to the simplified My Chores kid layout.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = adminPreviewKidMode,
+                                onCheckedChange = onAdminPreviewKidModeChanged
+                            )
                         }
                     }
                 }

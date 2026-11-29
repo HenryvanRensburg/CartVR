@@ -7,23 +7,29 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.cartvr.app.data.local.dao.CartVrDao
+import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao
 import com.cartvr.app.data.local.dao.OrganizerDao
 import com.cartvr.app.data.local.dao.StoreDao
 import com.cartvr.app.data.local.entity.CalendarEventEntity
+import com.cartvr.app.data.local.entity.CalendarSyncConfigEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
+import com.cartvr.app.data.local.entity.LogbookEntryEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
 import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
+import com.cartvr.app.data.local.entity.PinboardNoteEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
 import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
+import com.cartvr.app.data.local.entity.ReusableChecklistEntity
+import com.cartvr.app.data.local.entity.ReusableChecklistItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
@@ -50,9 +56,14 @@ import com.cartvr.app.data.local.entity.TaskSubtaskEntity
         PantryItemEntity::class,
         RecipeEntity::class,
         RecipeIngredientEntity::class,
-        MealPlanEntryEntity::class
+        MealPlanEntryEntity::class,
+        ReusableChecklistEntity::class,
+        ReusableChecklistItemEntity::class,
+        LogbookEntryEntity::class,
+        PinboardNoteEntity::class,
+        CalendarSyncConfigEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class CartVrDatabase : RoomDatabase() {
@@ -60,6 +71,7 @@ abstract class CartVrDatabase : RoomDatabase() {
     abstract fun organizerDao(): OrganizerDao
     abstract fun storeDao(): StoreDao
     abstract fun kitchenDao(): KitchenDao
+    abstract fun householdDao(): HouseholdDao
 
     companion object {
         @Volatile
@@ -397,6 +409,129 @@ abstract class CartVrDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reusable_checklists` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `iconKey` TEXT NOT NULL,
+                        `notes` TEXT,
+                        `isShared` INTEGER NOT NULL,
+                        `lastResetAt` TEXT,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reusable_checklists_householdId` ON `reusable_checklists` (`householdId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `reusable_checklist_items` (
+                        `id` TEXT NOT NULL,
+                        `checklistId` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `sectionName` TEXT,
+                        `title` TEXT NOT NULL,
+                        `quantity` TEXT,
+                        `isChecked` INTEGER NOT NULL,
+                        `sortOrder` INTEGER NOT NULL,
+                        `isShared` INTEGER NOT NULL,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reusable_checklist_items_checklistId` ON `reusable_checklist_items` (`checklistId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `logbook_entries` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `subtitle` TEXT,
+                        `referenceCode` TEXT,
+                        `contactPhone` TEXT,
+                        `lastDate` TEXT,
+                        `nextDueDate` TEXT,
+                        `notes` TEXT,
+                        `photoPath` TEXT,
+                        `photoPendingUpload` INTEGER NOT NULL,
+                        `previousRemotePhotoPath` TEXT,
+                        `isShared` INTEGER NOT NULL,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_logbook_entries_householdId` ON `logbook_entries` (`householdId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pinboard_notes` (
+                        `id` TEXT NOT NULL,
+                        `householdId` TEXT NOT NULL,
+                        `ownerId` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `body` TEXT NOT NULL,
+                        `copyValue` TEXT,
+                        `isPinned` INTEGER NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `isShared` INTEGER NOT NULL,
+                        `updatedBy` TEXT,
+                        `createdAt` TEXT NOT NULL,
+                        `updatedAt` TEXT NOT NULL,
+                        `deletedAt` TEXT,
+                        `syncStatus` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pinboard_notes_householdId` ON `pinboard_notes` (`householdId`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `calendar_sync_configs` (
+                        `id` TEXT NOT NULL,
+                        `accountEmail` TEXT NOT NULL,
+                        `externalCalendarId` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `colorHex` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `shareWithFamily` INTEGER NOT NULL,
+                        `twoWayPush` INTEGER NOT NULL,
+                        `syncToken` TEXT,
+                        `lastSyncedAt` TEXT,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_calendar_sync_configs_accountEmail_externalCalendarId` ON `calendar_sync_configs` (`accountEmail`, `externalCalendarId`)")
+            }
+        }
+
         fun getInstance(context: Context): CartVrDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -404,7 +539,7 @@ abstract class CartVrDatabase : RoomDatabase() {
                     CartVrDatabase::class.java,
                     "cartvr.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

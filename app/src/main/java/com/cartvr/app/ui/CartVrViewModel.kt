@@ -1,6 +1,7 @@
 package com.cartvr.app.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -12,13 +13,17 @@ import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.ItemPriceMemoryEntity
 import com.cartvr.app.data.local.entity.ListMemberEntity
+import com.cartvr.app.data.local.entity.LogbookEntryEntity
 import com.cartvr.app.data.local.entity.LoyaltyCardEntity
 import com.cartvr.app.data.local.entity.MealPlanEntryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
+import com.cartvr.app.data.local.entity.PinboardNoteEntity
 import com.cartvr.app.data.local.entity.ProductBarcodeEntity
 import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.data.local.entity.RegularItemEntity
+import com.cartvr.app.data.local.entity.ReusableChecklistEntity
+import com.cartvr.app.data.local.entity.ReusableChecklistItemEntity
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
@@ -54,6 +59,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -109,7 +115,37 @@ class CartVrViewModel(
         "Janse van Rensburg"
     )
 
+    val userRole: StateFlow<String> = repository.userRole.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        "member"
+    )
+
     val isAdmin: StateFlow<Boolean> = repository.isAdmin.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val isKid: StateFlow<Boolean> = repository.isKid.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val adminPreviewKidMode: StateFlow<Boolean> = prefs.adminPreviewKidMode.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val effectiveKidMode: StateFlow<Boolean> = combine(
+        isKid,
+        isAdmin,
+        adminPreviewKidMode
+    ) { kid, admin, preview ->
+        kid || (admin && preview)
+    }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         false
@@ -294,6 +330,54 @@ class CartVrViewModel(
 
     val mealPlanEntries: StateFlow<List<MealPlanEntryEntity>> = combine(
         repository.mealPlanEntries,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val reusableChecklists: StateFlow<List<ReusableChecklistEntity>> = combine(
+        repository.reusableChecklists,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val reusableChecklistItems: StateFlow<List<ReusableChecklistItemEntity>> = combine(
+        repository.reusableChecklistItems,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val logbookEntries: StateFlow<List<LogbookEntryEntity>> = combine(
+        repository.logbookEntries,
+        repository.sessionStatus
+    ) { items, _ ->
+        val uid = repository.currentUserId()
+        items.filter { it.isShared || uid == null || it.ownerId == uid }
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val pinboardNotes: StateFlow<List<PinboardNoteEntity>> = combine(
+        repository.pinboardNotes,
         repository.sessionStatus
     ) { items, _ ->
         val uid = repository.currentUserId()
@@ -1282,6 +1366,212 @@ class CartVrViewModel(
         viewModelScope.launch {
             val summary = repository.addImportedShoppingItems(listId, items)
             _statusBanner.value = summary.formatMessage()
+        }
+    }
+
+    // --- Household Hub (Checklists, Logbook, Pinboard) & Kids Mode Preview ---
+
+    fun setAdminPreviewKidMode(enabled: Boolean) {
+        viewModelScope.launch {
+            prefs.setAdminPreviewKidMode(enabled)
+        }
+    }
+
+    fun saveChecklist(
+        existingId: String? = null,
+        title: String,
+        category: String,
+        iconKey: String = "luggage",
+        notes: String?,
+        isShared: Boolean,
+        onSaved: (ReusableChecklistEntity) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveChecklist(
+                existingId = existingId,
+                title = title,
+                category = category,
+                iconKey = iconKey,
+                notes = notes,
+                isShared = isShared
+            )
+            if (saved != null) {
+                _statusBanner.value = "Saved checklist \"${saved.title}\""
+                onSaved(saved)
+            }
+        }
+    }
+
+    fun deleteChecklist(checklist: ReusableChecklistEntity) {
+        viewModelScope.launch {
+            repository.softDeleteChecklist(checklist)
+            _statusBanner.value = "Deleted \"${checklist.title}\""
+        }
+    }
+
+    fun saveChecklistItem(
+        checklist: ReusableChecklistEntity,
+        existingId: String? = null,
+        sectionName: String?,
+        title: String,
+        quantity: String?
+    ) {
+        viewModelScope.launch {
+            repository.saveChecklistItem(
+                checklist = checklist,
+                existingId = existingId,
+                sectionName = sectionName,
+                title = title,
+                quantity = quantity
+            )
+        }
+    }
+
+    fun toggleChecklistItem(item: ReusableChecklistItemEntity) {
+        viewModelScope.launch {
+            repository.toggleChecklistItem(item)
+        }
+    }
+
+    fun deleteChecklistItem(item: ReusableChecklistItemEntity) {
+        viewModelScope.launch {
+            repository.softDeleteChecklistItem(item)
+        }
+    }
+
+    fun resetChecklist(checklist: ReusableChecklistEntity) {
+        viewModelScope.launch {
+            repository.resetChecklist(checklist)
+            _statusBanner.value = "Reset all items on \"${checklist.title}\""
+        }
+    }
+
+    fun sendChecklistItemsToShoppingList(listId: String, items: List<ReusableChecklistItemEntity>) {
+        viewModelScope.launch {
+            val cats = categories.value
+            val hist = itemHistory.value
+            val mapped = items.map { item ->
+                val parsed = SmartItemParser.parse(item.title, cats, hist)
+                ParsedItemInput(
+                    name = parsed.name.ifBlank { item.title },
+                    quantity = item.quantity?.trim()?.ifBlank { null } ?: parsed.quantity,
+                    note = item.sectionName?.takeIf { it.isNotBlank() && it != "General" },
+                    suggestedCategoryId = parsed.suggestedCategoryId
+                )
+            }
+            val summary = repository.addImportedShoppingItems(listId, mapped)
+            _statusBanner.value = summary.formatMessage()
+        }
+    }
+
+    fun saveLogbookEntry(
+        existingId: String? = null,
+        category: String,
+        title: String,
+        subtitle: String?,
+        referenceCode: String?,
+        contactPhone: String?,
+        lastDate: String?,
+        nextDueDate: String?,
+        notes: String?,
+        isShared: Boolean,
+        newLocalPhotoUri: Uri? = null,
+        removePhoto: Boolean = false
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveLogbookEntry(
+                existingId = existingId,
+                category = category,
+                title = title,
+                subtitle = subtitle,
+                referenceCode = referenceCode,
+                contactPhone = contactPhone,
+                lastDate = lastDate,
+                nextDueDate = nextDueDate,
+                notes = notes,
+                isShared = isShared,
+                newLocalPhotoUri = newLocalPhotoUri,
+                removePhoto = removePhoto
+            )
+            if (saved != null) {
+                _statusBanner.value = "Saved \"${saved.title}\" to Logbook"
+            }
+        }
+    }
+
+    fun deleteLogbookEntry(entry: LogbookEntryEntity) {
+        viewModelScope.launch {
+            repository.softDeleteLogbookEntry(entry)
+            _statusBanner.value = "Removed \"${entry.title}\" from Logbook"
+        }
+    }
+
+    suspend fun loadLogbookPhoto(entry: LogbookEntryEntity): File? =
+        repository.ensureLogbookPhotoFile(entry)
+
+    fun createCameraCaptureUri(): Pair<Uri, File>? =
+        repository.photoManager?.createCameraCaptureUri()
+
+    fun createCalendarEventFromLogbookDueDate(entry: LogbookEntryEntity) {
+        val dueIso = entry.nextDueDate?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val dueDate = runCatching { LocalDate.parse(dueIso) }.getOrNull() ?: return
+        viewModelScope.launch {
+            repository.saveCalendarEvent(
+                existing = null,
+                title = "${entry.title} Due",
+                location = entry.subtitle,
+                notes = entry.notes,
+                date = dueDate,
+                isAllDay = true,
+                startTime = LocalTime.of(9, 0),
+                endTime = LocalTime.of(10, 0),
+                isShared = entry.isShared,
+                assignedMemberIds = emptyList(),
+                colorHex = null,
+                recurrenceRule = null,
+                reminderMinutesBefore = prefs.defaultEventReminderMinutes.first()
+            )
+            _statusBanner.value = "Added \"${entry.title} Due\" on $dueIso"
+        }
+    }
+
+    fun savePinboardNote(
+        existingId: String? = null,
+        category: String,
+        title: String,
+        body: String,
+        copyValue: String?,
+        isPinned: Boolean,
+        colorHex: String,
+        isShared: Boolean
+    ) {
+        viewModelScope.launch {
+            val saved = repository.savePinboardNote(
+                existingId = existingId,
+                category = category,
+                title = title,
+                body = body,
+                copyValue = copyValue,
+                isPinned = isPinned,
+                colorHex = colorHex,
+                isShared = isShared
+            )
+            if (saved != null) {
+                _statusBanner.value = "Pinned \"${saved.title}\""
+            }
+        }
+    }
+
+    fun togglePinboardPinned(note: PinboardNoteEntity) {
+        viewModelScope.launch {
+            repository.togglePinboardPinned(note)
+        }
+    }
+
+    fun deletePinboardNote(note: PinboardNoteEntity) {
+        viewModelScope.launch {
+            repository.softDeletePinboardNote(note)
+            _statusBanner.value = "Removed \"${note.title}\""
         }
     }
 

@@ -68,6 +68,7 @@ class ShoppingListWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as CartVRApplication
         val cachedUserId = app.preferences.userId.first() ?: app.repository.currentUserId()
+        val isKidAccount = app.preferences.isKid.first()
         val dao = app.database.cartVrDao()
         val prefs = runCatching {
             getAppWidgetState<Preferences>(context, PreferencesGlanceStateDefinition, id)
@@ -77,8 +78,19 @@ class ShoppingListWidget : GlanceAppWidget() {
         val visibleLists = if (cachedUserId.isNullOrBlank()) {
             emptyList()
         } else {
-            dao.getActiveListsSnapshot().filter { list ->
-                list.isShared || list.ownerId == cachedUserId
+            val allLists = dao.getActiveListsSnapshot()
+            if (isKidAccount) {
+                val memberListIds = dao.observeAllListMembers().first()
+                    .filter { it.userId == cachedUserId }
+                    .map { it.listId }
+                    .toSet()
+                allLists.filter { list ->
+                    list.ownerId == cachedUserId || (list.isShared && list.id in memberListIds)
+                }
+            } else {
+                allLists.filter { list ->
+                    list.isShared || list.ownerId == cachedUserId
+                }
             }
         }
 
@@ -103,6 +115,7 @@ class ShoppingListWidget : GlanceAppWidget() {
                 ShoppingWidgetContent(
                     context = context,
                     signedIn = !cachedUserId.isNullOrBlank(),
+                    isKidAccount = isKidAccount,
                     selectedList = selectedList,
                     items = uncheckedItems
                 )
@@ -114,6 +127,7 @@ class ShoppingListWidget : GlanceAppWidget() {
     private fun ShoppingWidgetContent(
         context: Context,
         signedIn: Boolean,
+        isKidAccount: Boolean,
         selectedList: ShoppingListEntity?,
         items: List<ShoppingItemEntity>
     ) {
@@ -164,28 +178,30 @@ class ShoppingListWidget : GlanceAppWidget() {
                 }
 
                 if (signedIn && selectedList != null) {
-                    val scanIntent = Intent(context, MainActivity::class.java).apply {
-                        action = "com.cartvr.app.WIDGET_SCAN_${selectedList.id}"
-                        data = Uri.parse("cartvr://widget/scan/${selectedList.id}")
-                        putExtra(NotificationHelper.EXTRA_OPEN_SCANNER_LIST_ID, selectedList.id)
-                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    if (!isKidAccount) {
+                        val scanIntent = Intent(context, MainActivity::class.java).apply {
+                            action = "com.cartvr.app.WIDGET_SCAN_${selectedList.id}"
+                            data = Uri.parse("cartvr://widget/scan/${selectedList.id}")
+                            putExtra(NotificationHelper.EXTRA_OPEN_SCANNER_LIST_ID, selectedList.id)
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        }
+                        Box(
+                            modifier = GlanceModifier
+                                .size(30.dp)
+                                .background(GlanceTheme.colors.primaryContainer)
+                                .cornerRadius(15.dp)
+                                .clickable(actionStartActivity(scanIntent)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                provider = ImageProvider(R.drawable.ic_widget_scan),
+                                contentDescription = "Scan barcode",
+                                colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer),
+                                modifier = GlanceModifier.size(16.dp)
+                            )
+                        }
+                        Spacer(modifier = GlanceModifier.width(6.dp))
                     }
-                    Box(
-                        modifier = GlanceModifier
-                            .size(30.dp)
-                            .background(GlanceTheme.colors.primaryContainer)
-                            .cornerRadius(15.dp)
-                            .clickable(actionStartActivity(scanIntent)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            provider = ImageProvider(R.drawable.ic_widget_scan),
-                            contentDescription = "Scan barcode",
-                            colorFilter = ColorFilter.tint(GlanceTheme.colors.onPrimaryContainer),
-                            modifier = GlanceModifier.size(16.dp)
-                        )
-                    }
-                    Spacer(modifier = GlanceModifier.width(6.dp))
                     Box(
                         modifier = GlanceModifier
                             .size(30.dp)

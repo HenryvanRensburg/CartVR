@@ -84,6 +84,7 @@ class FamilySnapshotWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val app = context.applicationContext as CartVRApplication
         val cachedUserId = app.preferences.userId.first() ?: app.repository.currentUserId()
+        val isKidAccount = app.preferences.isKid.first()
         val today = LocalDate.now()
         val todayIso = today.toString()
 
@@ -94,7 +95,12 @@ class FamilySnapshotWidget : GlanceAppWidget() {
             val profiles = organizerDao.getHouseholdProfilesSnapshot()
             val tasks = organizerDao.getActiveTasksSnapshot()
                 .filter { task ->
-                    (task.isShared || task.ownerId == cachedUserId) &&
+                    val canSee = if (isKidAccount) {
+                        task.assignedTo == cachedUserId
+                    } else {
+                        task.isShared || task.ownerId == cachedUserId
+                    }
+                    canSee &&
                         task.status != "done" &&
                         !task.dueDate.isNullOrBlank() &&
                         task.dueDate <= todayIso
@@ -112,7 +118,12 @@ class FamilySnapshotWidget : GlanceAppWidget() {
 
             buildList {
                 if (tasks.isNotEmpty()) {
-                    add(SnapshotWidgetRow.SectionHeader("hdr_tasks", "Today & Overdue"))
+                    add(
+                        SnapshotWidgetRow.SectionHeader(
+                            "hdr_tasks",
+                            if (isKidAccount) "My Chores" else "Today & Overdue"
+                        )
+                    )
                     tasks.forEach { task ->
                         val duePair = TaskVisuals.formatDueLabel(task.dueDate, task.dueTime, isDone = false)
                         add(
@@ -147,6 +158,7 @@ class FamilySnapshotWidget : GlanceAppWidget() {
                 SnapshotContent(
                     context = context,
                     signedIn = !cachedUserId.isNullOrBlank(),
+                    isKidAccount = isKidAccount,
                     dateLabel = today.format(headerDateFormatter),
                     rows = rows
                 )
@@ -158,6 +170,7 @@ class FamilySnapshotWidget : GlanceAppWidget() {
     private fun SnapshotContent(
         context: Context,
         signedIn: Boolean,
+        isKidAccount: Boolean,
         dateLabel: String,
         rows: List<SnapshotWidgetRow>
     ) {
@@ -189,7 +202,7 @@ class FamilySnapshotWidget : GlanceAppWidget() {
             ) {
                 Column(modifier = GlanceModifier.defaultWeight()) {
                     Text(
-                        text = "Today's Snapshot",
+                        text = if (isKidAccount) "My Chores" else "Today's Snapshot",
                         style = TextStyle(
                             color = GlanceTheme.colors.onSurface,
                             fontSize = 15.sp,
@@ -207,7 +220,7 @@ class FamilySnapshotWidget : GlanceAppWidget() {
                     )
                 }
 
-                if (signedIn) {
+                if (signedIn && !isKidAccount) {
                     Box(
                         modifier = GlanceModifier
                             .size(32.dp)

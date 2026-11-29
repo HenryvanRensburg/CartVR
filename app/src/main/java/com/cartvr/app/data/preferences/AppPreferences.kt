@@ -51,6 +51,7 @@ class AppPreferences(private val context: Context) {
         val KEEP_SCREEN_AWAKE_IN_LIVE_MODE = booleanPreferencesKey("keep_screen_awake_in_live_mode")
         val SHOW_ITEM_PRICES = booleanPreferencesKey("show_item_prices")
         val MONTHLY_GROCERY_BUDGET = doublePreferencesKey("monthly_grocery_budget")
+        val ADMIN_PREVIEW_KID_MODE = booleanPreferencesKey("admin_preview_kid_mode")
     }
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
@@ -61,7 +62,10 @@ class AppPreferences(private val context: Context) {
     val householdId: Flow<String?> = context.dataStore.data.map { it[Keys.HOUSEHOLD_ID] }
     val householdName: Flow<String?> = context.dataStore.data.map { it[Keys.HOUSEHOLD_NAME] }
     val lastSyncedAt: Flow<String?> = context.dataStore.data.map { it[Keys.LAST_SYNCED_AT] }
+    val userRole: Flow<String> = context.dataStore.data.map { it[Keys.USER_ROLE] ?: "member" }
     val isAdmin: Flow<Boolean> = context.dataStore.data.map { it[Keys.USER_ROLE] == "admin" }
+    val isKid: Flow<Boolean> = context.dataStore.data.map { it[Keys.USER_ROLE] == "kid" }
+    val adminPreviewKidMode: Flow<Boolean> = context.dataStore.data.map { it[Keys.ADMIN_PREVIEW_KID_MODE] ?: false }
     val displayName: Flow<String?> = context.dataStore.data.map { it[Keys.USER_DISPLAY_NAME] }
     val userId: Flow<String?> = context.dataStore.data.map { it[Keys.USER_ID] }
 
@@ -196,6 +200,10 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setAdminPreviewKidMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ADMIN_PREVIEW_KID_MODE] = enabled }
+    }
+
     suspend fun clearSessionData() {
         context.dataStore.edit {
             it.remove(Keys.HOUSEHOLD_ID)
@@ -209,6 +217,7 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.LAST_NOTIFIED_AT)
             it.remove(Keys.SCHEDULED_ALARM_IDS)
             it.remove(Keys.MONTHLY_GROCERY_BUDGET)
+            it.remove(Keys.ADMIN_PREVIEW_KID_MODE)
         }
     }
 }

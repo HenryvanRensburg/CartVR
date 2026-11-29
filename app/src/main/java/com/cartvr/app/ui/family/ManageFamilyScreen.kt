@@ -54,6 +54,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -94,7 +95,9 @@ fun ManageFamilyScreen(
     onShareInvite: (FamilyInviteDto) -> Unit,
     onRevokeInvite: (FamilyInviteDto) -> Unit,
     onUpdateRole: (FamilyMemberDto, newRole: String) -> Unit,
-    onRemoveMember: (FamilyMemberDto) -> Unit
+    onRemoveMember: (FamilyMemberDto) -> Unit,
+    adminPreviewKidMode: Boolean = false,
+    onToggleAdminPreviewKidMode: (Boolean) -> Unit = {}
 ) {
     var showAddSheet by remember { mutableStateOf(false) }
     var confirmRemoveMember by remember { mutableStateOf<FamilyMemberDto?>(null) }
@@ -168,6 +171,40 @@ fun ManageFamilyScreen(
                 }
 
                 item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Preview Kids' View",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Test the simplified My Chores, Calendar & Shopping layout before inviting a child.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            Switch(
+                                checked = adminPreviewKidMode,
+                                onCheckedChange = onToggleAdminPreviewKidMode
+                            )
+                        }
+                    }
+                }
+
+                item {
                     Text(
                         text = "Family Members (${familyState.members.size})",
                         style = MaterialTheme.typography.titleMedium,
@@ -180,10 +217,7 @@ fun ManageFamilyScreen(
                     FamilyMemberCard(
                         member = member,
                         isSelf = isSelf,
-                        onToggleRole = {
-                            val nextRole = if (member.role == "admin") "member" else "admin"
-                            onUpdateRole(member, nextRole)
-                        },
+                        onSelectRole = { newRole -> onUpdateRole(member, newRole) },
                         onRequestRemove = { confirmRemoveMember = member }
                     )
                 }
@@ -277,11 +311,17 @@ fun ManageFamilyScreen(
 private fun FamilyMemberCard(
     member: FamilyMemberDto,
     isSelf: Boolean,
-    onToggleRole: () -> Unit,
+    onSelectRole: (String) -> Unit,
     onRequestRemove: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val isAdmin = member.role == "admin"
+    val isKid = member.role == "kid"
+    val roleLabel = when (member.role) {
+        "admin" -> "Admin"
+        "kid" -> "Kid"
+        else -> "Member"
+    }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -297,13 +337,21 @@ private fun FamilyMemberCard(
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = if (isAdmin) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                color = when {
+                    isAdmin -> MaterialTheme.colorScheme.primaryContainer
+                    isKid -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                },
                 modifier = Modifier.size(42.dp)
             ) {
                 Icon(
                     imageVector = if (isAdmin) Icons.Rounded.AdminPanelSettings else Icons.Rounded.Person,
                     contentDescription = null,
-                    tint = if (isAdmin) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = when {
+                        isAdmin -> MaterialTheme.colorScheme.onPrimaryContainer
+                        isKid -> MaterialTheme.colorScheme.onTertiaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.padding(9.dp)
                 )
             }
@@ -330,13 +378,21 @@ private fun FamilyMemberCard(
 
             Surface(
                 shape = RoundedCornerShape(50),
-                color = if (isAdmin) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                color = when {
+                    isAdmin -> MaterialTheme.colorScheme.primaryContainer
+                    isKid -> MaterialTheme.colorScheme.tertiaryContainer
+                    else -> MaterialTheme.colorScheme.surfaceVariant
+                }
             ) {
                 Text(
-                    text = if (isAdmin) "Admin" else "Member",
+                    text = roleLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isAdmin) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        isAdmin -> MaterialTheme.colorScheme.onPrimaryContainer
+                        isKid -> MaterialTheme.colorScheme.onTertiaryContainer
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
@@ -350,14 +406,36 @@ private fun FamilyMemberCard(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(if (isAdmin) "Change to Member" else "Make Admin") },
-                            leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleRole()
-                            }
-                        )
+                        if (member.role != "admin") {
+                            DropdownMenuItem(
+                                text = { Text("Make Admin") },
+                                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSelectRole("admin")
+                                }
+                            )
+                        }
+                        if (member.role != "member") {
+                            DropdownMenuItem(
+                                text = { Text("Set as Member") },
+                                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSelectRole("member")
+                                }
+                            )
+                        }
+                        if (member.role != "kid") {
+                            DropdownMenuItem(
+                                text = { Text("Set as Kid") },
+                                leadingIcon = { Icon(Icons.Rounded.SwapHoriz, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSelectRole("kid")
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Remove Member", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = {
@@ -563,18 +641,34 @@ private fun AddFamilyMemberSheet(
                     SegmentedButton(
                         selected = role == "member",
                         onClick = { role = "member" },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3)
                     ) {
                         Text("Member")
                     }
                     SegmentedButton(
+                        selected = role == "kid",
+                        onClick = { role = "kid" },
+                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3)
+                    ) {
+                        Text("Kid")
+                    }
+                    SegmentedButton(
                         selected = role == "admin",
                         onClick = { role = "admin" },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3)
                     ) {
                         Text("Admin")
                     }
                 }
+                Text(
+                    text = when (role) {
+                        "kid" -> "Simplified My Chores, Calendar & Shopping view. Hides prices, budget, logbook, pinboard & admin controls."
+                        "admin" -> "Full access including inviting or removing family members."
+                        else -> "Full adult access to shared lists, pantry, meals, logbook & household hub."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             if (sharedLists.isNotEmpty()) {

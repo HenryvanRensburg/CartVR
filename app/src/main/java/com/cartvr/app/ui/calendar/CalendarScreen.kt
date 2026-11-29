@@ -110,7 +110,8 @@ fun CalendarScreen(
     onToggleTaskDone: (TaskEntity) -> Unit,
     mealPlanEntries: List<MealPlanEntryEntity> = emptyList(),
     recipes: List<RecipeEntity> = emptyList(),
-    onMealClick: (MealPlanEntryEntity) -> Unit = {}
+    onMealClick: (MealPlanEntryEntity) -> Unit = {},
+    isKidMode: Boolean = false
 ) {
     val isCurrentlyDark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
@@ -238,23 +239,25 @@ fun CalendarScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            FilterChip(
-                selected = showTasks,
-                onClick = { showTasks = !showTasks },
-                leadingIcon = {
-                    Icon(Icons.Rounded.TaskAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-                },
-                label = { Text(if (showTasks) "Tasks shown" else "Tasks hidden") }
-            )
+            if (!isKidMode) {
+                FilterChip(
+                    selected = showTasks,
+                    onClick = { showTasks = !showTasks },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.TaskAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(if (showTasks) "Tasks shown" else "Tasks hidden") }
+                )
 
-            FilterChip(
-                selected = showMeals,
-                onClick = { showMeals = !showMeals },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Restaurant, contentDescription = null, modifier = Modifier.size(16.dp))
-                },
-                label = { Text(if (showMeals) "Meals" else "Meals off") }
-            )
+                FilterChip(
+                    selected = showMeals,
+                    onClick = { showMeals = !showMeals },
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Restaurant, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text(if (showMeals) "Meals" else "Meals off") }
+                )
+            }
 
             profiles.forEach { profile ->
                 val color = ListVisuals.parseColor(profile.accentColor)
