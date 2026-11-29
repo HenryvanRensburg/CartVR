@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExitToApp
@@ -115,6 +116,7 @@ fun ListDetailScreen(
     onQuickAddItem: (name: String, quantity: String?, note: String?, categoryId: String?) -> Unit,
     onOpenScanBarcode: () -> Unit = {},
     onOpenVoiceAdd: () -> Unit = {},
+    onOpenPasteImport: () -> Unit = {},
     onOpenLoyaltyWallet: () -> Unit = {},
     onShowSnackbar: (String) -> Unit = {},
     onToggleChecked: (ShoppingItemEntity) -> Unit,
@@ -304,6 +306,14 @@ fun ListDetailScreen(
                             expanded = menuExpanded,
                             onDismissRequest = { menuExpanded = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Paste / Import List") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentPaste, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenPasteImport()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Loyalty Card Wallet") },
                                 leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null) },

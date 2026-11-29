@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.GroupAdd
@@ -64,6 +65,7 @@ fun ShoppingHubScreen(
     onOpenJoinDialog: () -> Unit,
     onOpenLoyaltyWallet: () -> Unit = {},
     onOpenBarcodeScanner: () -> Unit = {},
+    onOpenPasteImport: () -> Unit = {},
     onListClick: (ShoppingListEntity) -> Unit,
     onEditList: (ShoppingListEntity) -> Unit,
     onShareList: (ShoppingListEntity) -> Unit,
@@ -115,6 +117,13 @@ fun ShoppingHubScreen(
                     Icon(
                         imageVector = Icons.Rounded.QrCodeScanner,
                         contentDescription = "Scan barcode",
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+                IconButton(onClick = onOpenPasteImport) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentPaste,
+                        contentDescription = "Paste / Import list",
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }

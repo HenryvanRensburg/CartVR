@@ -57,6 +57,16 @@ class MainActivity : ComponentActivity() {
             return
         }
 
+        if (Intent.ACTION_PROCESS_TEXT == intent.action) {
+            val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+            intent.removeExtra(Intent.EXTRA_PROCESS_TEXT)
+            intent.action = null
+            if (!selectedText.isNullOrBlank()) {
+                viewModel.handleIncomingSharedText(selectedText)
+            }
+            return
+        }
+
         if (intent.getBooleanExtra(NotificationHelper.EXTRA_OPEN_QUICK_ADD, false)) {
             intent.removeExtra(NotificationHelper.EXTRA_OPEN_QUICK_ADD)
             viewModel.openQuickAddFromWidget()

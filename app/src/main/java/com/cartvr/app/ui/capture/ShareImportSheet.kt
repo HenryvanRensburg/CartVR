@@ -1,5 +1,7 @@
 package com.cartvr.app.ui.capture
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.TaskAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,6 +74,7 @@ private data class EditableImportRow(
 fun ShareImportSheet(
     sharedText: String,
     shoppingLists: List<ShoppingListEntity>,
+    initialShoppingListId: String? = null,
     categories: List<CategoryEntity>,
     history: List<ItemHistoryEntity>,
     taskLists: List<TaskListEntity>,
@@ -103,9 +107,10 @@ fun ShareImportSheet(
         }
     }
 
-    var selectedShoppingListId by remember(sharedText, shoppingLists) {
+    var selectedShoppingListId by remember(sharedText, initialShoppingListId, shoppingLists) {
         mutableStateOf(
-            shoppingLists.firstOrNull { it.isShared }?.id
+            initialShoppingListId?.takeIf { id -> shoppingLists.any { it.id == id } }
+                ?: shoppingLists.firstOrNull { it.isShared }?.id
                 ?: shoppingLists.firstOrNull()?.id.orEmpty()
         )
     }
@@ -404,4 +409,51 @@ fun ShareImportSheet(
             }
         }
     }
+}
+
+fun readClipboardText(context: Context): String? {
+    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        ?: return null
+    val clip = clipboard.primaryClip ?: return null
+    if (clip.itemCount == 0) return null
+    return clip.getItemAt(0)
+        .coerceToText(context)
+        ?.toString()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+}
+
+@Composable
+fun PasteImportFallbackDialog(
+    onDismiss: () -> Unit,
+    onContinue: (String) -> Unit
+) {
+    var pastedText by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Paste List or Message") },
+        text = {
+            OutlinedTextField(
+                value = pastedText,
+                onValueChange = { pastedText = it },
+                label = { Text("Paste a WhatsApp message or list here") },
+                minLines = 4,
+                maxLines = 8,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onContinue(pastedText.trim()) },
+                enabled = pastedText.isNotBlank()
+            ) {
+                Text("Preview Items")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

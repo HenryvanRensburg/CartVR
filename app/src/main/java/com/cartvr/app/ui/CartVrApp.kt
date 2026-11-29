@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Mic
@@ -61,8 +62,10 @@ import com.cartvr.app.ui.auth.AcceptInviteScreen
 import com.cartvr.app.ui.auth.LoginScreen
 import com.cartvr.app.ui.calendar.CalendarScreen
 import com.cartvr.app.ui.calendar.EventEditorSheet
+import com.cartvr.app.ui.capture.PasteImportFallbackDialog
 import com.cartvr.app.ui.capture.ShareImportSheet
 import com.cartvr.app.ui.capture.VoiceQuickAddSheet
+import com.cartvr.app.ui.capture.readClipboardText
 import com.cartvr.app.ui.components.CreateListSheet
 import com.cartvr.app.ui.components.JoinListDialog
 import com.cartvr.app.ui.components.ListVisuals
@@ -232,6 +235,18 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     var scannerTargetListId by remember { mutableStateOf<String?>(null) }
     var showVoiceQuickAdd by remember { mutableStateOf(false) }
     var voiceTargetListId by remember { mutableStateOf<String?>(null) }
+    var showPasteFallbackDialog by remember { mutableStateOf(false) }
+    var shareImportInitialListId by remember { mutableStateOf<String?>(null) }
+
+    fun triggerPasteImport(preferredListId: String? = null) {
+        shareImportInitialListId = preferredListId
+        val clip = readClipboardText(context)
+        if (!clip.isNullOrBlank()) {
+            viewModel.handleIncomingSharedText(clip)
+        } else {
+            showPasteFallbackDialog = true
+        }
+    }
 
     fun navigateToTopTab(tab: TopTab) {
         dashboardQuickAddExpanded = false
@@ -486,6 +501,31 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                                         Icon(Icons.Rounded.Event, contentDescription = "Add event")
                                     }
                                 }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shadowElevation = 2.dp
+                                    ) {
+                                        Text(
+                                            text = "Paste / Import",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                    SmallFloatingActionButton(
+                                        onClick = {
+                                            dashboardQuickAddExpanded = false
+                                            triggerPasteImport(null)
+                                        }
+                                    ) {
+                                        Icon(Icons.Rounded.ContentPaste, contentDescription = "Paste or import list")
+                                    }
+                                }
                             }
                         }
 
@@ -601,6 +641,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         viewModel.clearScannedBarcode()
                         showBarcodeScanner = true
                     },
+                    onOpenPasteImport = { triggerPasteImport(null) },
                     onListClick = { list -> navController.navigate("list/${list.id}") },
                     onEditList = { list ->
                         editingList = list
@@ -893,6 +934,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                             voiceTargetListId = list.id
                             showVoiceQuickAdd = true
                         },
+                        onOpenPasteImport = { triggerPasteImport(list.id) },
                         onOpenLoyaltyWallet = { navController.navigate("loyalty_cards") },
                         onShowSnackbar = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                         onToggleChecked = { viewModel.toggleItemChecked(it) },
@@ -1112,15 +1154,32 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         )
     }
 
+    if (showPasteFallbackDialog) {
+        PasteImportFallbackDialog(
+            onDismiss = {
+                showPasteFallbackDialog = false
+                shareImportInitialListId = null
+            },
+            onContinue = { text ->
+                showPasteFallbackDialog = false
+                viewModel.handleIncomingSharedText(text)
+            }
+        )
+    }
+
     pendingSharedText?.let { sharedText ->
         ShareImportSheet(
             sharedText = sharedText,
             shoppingLists = lists,
+            initialShoppingListId = shareImportInitialListId,
             categories = categories,
             history = history,
             taskLists = taskLists,
             tasks = tasks,
-            onDismiss = { viewModel.consumePendingSharedText() },
+            onDismiss = {
+                shareImportInitialListId = null
+                viewModel.consumePendingSharedText()
+            },
             onImportToShoppingList = { listId, items ->
                 viewModel.importSharedShoppingItems(listId, items)
             },
