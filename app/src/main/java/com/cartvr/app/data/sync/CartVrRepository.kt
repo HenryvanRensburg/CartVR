@@ -2,12 +2,20 @@ package com.cartvr.app.data.sync
 
 import android.content.Context
 import android.net.Uri
+import com.cartvr.app.data.calendar.GoogleAuthExpiredException
+import com.cartvr.app.data.calendar.GoogleAuthOutcome
+import com.cartvr.app.data.calendar.GoogleCalendarApiClient
+import com.cartvr.app.data.calendar.GoogleCalendarApiException
+import com.cartvr.app.data.calendar.GoogleCalendarAuthManager
+import com.cartvr.app.data.calendar.GoogleCalendarSyncEngine
+import com.cartvr.app.data.calendar.GoogleSyncSummary
 import com.cartvr.app.data.local.dao.CartVrDao
 import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao
 import com.cartvr.app.data.local.dao.OrganizerDao
 import com.cartvr.app.data.local.dao.StoreDao
 import com.cartvr.app.data.local.entity.CalendarEventEntity
+import com.cartvr.app.data.local.entity.CalendarSyncConfigEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
@@ -190,9 +198,13 @@ class CartVrRepository(
 ) {
     private val supabase = SupabaseProvider.client
     private val familyApi = FamilyApiClient()
+    private val googleAuthManager = GoogleCalendarAuthManager()
+    private val googleApiClient = GoogleCalendarApiClient()
+    private val googleSyncEngine = GoogleCalendarSyncEngine(googleApiClient, organizerDao, householdDao, prefs)
     val photoManager: LogbookPhotoManager? = appContext?.let { LogbookPhotoManager(it) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    private val googleSyncMutex = Mutex()
     private val random = SecureRandom()
     private val profileNameCache = ConcurrentHashMap<String, String>()
 
@@ -245,6 +257,12 @@ class CartVrRepository(
     val logbookEntries: Flow<List<LogbookEntryEntity>> = householdDao.observeActiveLogbookEntries()
     val pinboardNotes: Flow<List<PinboardNoteEntity>> = householdDao.observeActivePinboardNotes()
     val monthlyGroceryBudget: Flow<Double?> = prefs.monthlyGroceryBudget
+    val calendarSyncConfigs: Flow<List<CalendarSyncConfigEntity>> = householdDao.observeCalendarSyncConfigs()
+    val googleCalendarAccountEmail: Flow<String?> = prefs.googleCalendarAccountEmail
+    val googleCalendarLastSyncedAt: Flow<String?> = prefs.googleCalendarLastSyncedAt
+    val googleCalendarLastError: Flow<String?> = prefs.googleCalendarLastError
+    val googleCalendarNeedsReauth: Flow<Boolean> = prefs.googleCalendarNeedsReauth
+    val googleWritableCalendarIds: StateFlow<Set<String>> = googleSyncEngine.writableCalendarIds
 
     fun observeListItems(listId: String): Flow<List<ShoppingItemEntity>> =
         dao.observeListShoppingItems(listId)
@@ -564,8 +582,24 @@ class CartVrRepository(
 
         val pendingEvents = organizerDao.getPendingCalendarEvents()
         if (pendingEvents.isNotEmpty()) {
-            supabase.postgrest["calendar_events"].upsert(pendingEvents.map { it.toDto() })
-            organizerDao.upsertCalendarEvents(pendingEvents.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            val batchResult = runCatching {
+                supabase.postgrest["calendar_events"].upsert(pendingEvents.map { it.toDto() })
+            }
+            if (batchResult.isSuccess) {
+                organizerDao.upsertCalendarEvents(pendingEvents.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            } else {
+                pendingEvents.forEach { ev ->
+                    val singleResult = runCatching {
+                        supabase.postgrest["calendar_events"].upsert(ev.toDto())
+                    }
+                    if (singleResult.isSuccess) {
+                        organizerDao.upsertCalendarEvent(ev.copy(syncStatus = SyncStatus.SYNCED))
+                    } else if (ev.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && ev.deletedAt == null) {
+                        // Duplicate external event created concurrently; let canonical Supabase row win
+                        organizerDao.hardDeleteCalendarEvent(ev.id)
+                    }
+                }
+            }
         }
 
         val pendingBarcodes = storeDao.getPendingProductBarcodes()
@@ -2730,7 +2764,8 @@ class CartVrRepository(
         assignedMemberIds: List<String>,
         colorHex: String?,
         recurrenceRule: String?,
-        reminderMinutesBefore: Int?
+        reminderMinutesBefore: Int?,
+        externalCalendarId: String? = existing?.externalCalendarId
     ): CalendarEventEntity? {
         val userId = currentUserId() ?: return null
         val householdId = prefs.householdId.first() ?: return null
@@ -2760,6 +2795,29 @@ class CartVrRepository(
             assignedMemberIds.filter { it.isNotBlank() }.distinct().joinToString(",")
         }
 
+        val targetExternalCalId = externalCalendarId?.trim()?.ifBlank { null }
+        val resolvedExternalProvider: String?
+        val resolvedExternalCalId: String?
+        val resolvedExternalEventId: String?
+        val resolvedExternalEtag: String?
+
+        if (existing != null && existing.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE) {
+            resolvedExternalProvider = existing.externalProvider
+            resolvedExternalCalId = existing.externalCalendarId
+            resolvedExternalEventId = existing.externalEventId
+            resolvedExternalEtag = null
+        } else if (targetExternalCalId != null) {
+            resolvedExternalProvider = GoogleCalendarSyncEngine.PROVIDER_GOOGLE
+            resolvedExternalCalId = targetExternalCalId
+            resolvedExternalEventId = existing?.externalEventId
+            resolvedExternalEtag = null
+        } else {
+            resolvedExternalProvider = existing?.externalProvider
+            resolvedExternalCalId = existing?.externalCalendarId
+            resolvedExternalEventId = existing?.externalEventId
+            resolvedExternalEtag = existing?.externalEtag
+        }
+
         val now = Instant.now().toString()
         val event = if (existing == null) {
             CalendarEventEntity(
@@ -2777,6 +2835,10 @@ class CartVrRepository(
                 colorHex = colorHex?.ifBlank { null },
                 recurrenceRule = recurrenceRule?.ifBlank { null },
                 reminderMinutesBefore = reminderMinutesBefore,
+                externalProvider = resolvedExternalProvider,
+                externalCalendarId = resolvedExternalCalId,
+                externalEventId = resolvedExternalEventId,
+                externalEtag = resolvedExternalEtag,
                 updatedBy = userId,
                 createdAt = now,
                 updatedAt = now,
@@ -2795,6 +2857,10 @@ class CartVrRepository(
                 colorHex = colorHex?.ifBlank { null },
                 recurrenceRule = recurrenceRule?.ifBlank { null },
                 reminderMinutesBefore = reminderMinutesBefore,
+                externalProvider = resolvedExternalProvider,
+                externalCalendarId = resolvedExternalCalId,
+                externalEventId = resolvedExternalEventId,
+                externalEtag = resolvedExternalEtag,
                 updatedBy = userId,
                 updatedAt = now,
                 syncStatus = SyncStatus.PENDING_UPSERT
@@ -2803,7 +2869,13 @@ class CartVrRepository(
 
         organizerDao.upsertCalendarEvent(event)
         rescheduleRemindersAsync()
-        scope.launch { syncAll() }
+        refreshWidgetsAsync()
+        scope.launch {
+            if (event.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && !event.externalCalendarId.isNullOrBlank()) {
+                pushSingleGoogleEventSilent(event)
+            }
+            syncAll()
+        }
         return event
     }
 
@@ -2820,32 +2892,47 @@ class CartVrRepository(
 
         val updatedRule = CalendarRecurrence.withUntilDate(event.recurrenceRule, fromDate.minusDays(1))
         val now = Instant.now().toString()
-        organizerDao.upsertCalendarEvent(
-            event.copy(
-                recurrenceRule = updatedRule,
-                updatedBy = currentUserId(),
-                updatedAt = now,
-                syncStatus = SyncStatus.PENDING_UPSERT
-            )
+        val updated = event.copy(
+            recurrenceRule = updatedRule,
+            externalEtag = if (event.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE) null else event.externalEtag,
+            updatedBy = currentUserId(),
+            updatedAt = now,
+            syncStatus = SyncStatus.PENDING_UPSERT
         )
+        organizerDao.upsertCalendarEvent(updated)
         rescheduleRemindersAsync()
         refreshWidgetsAsync()
-        scope.launch { syncAll() }
+        scope.launch {
+            if (updated.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && !updated.externalCalendarId.isNullOrBlank()) {
+                pushSingleGoogleEventSilent(updated)
+            }
+            syncAll()
+        }
     }
 
     suspend fun softDeleteCalendarEvent(event: CalendarEventEntity) {
         val now = Instant.now().toString()
-        organizerDao.upsertCalendarEvent(
-            event.copy(
-                updatedBy = currentUserId(),
-                updatedAt = now,
-                deletedAt = now,
-                syncStatus = SyncStatus.PENDING_DELETE
-            )
+        val nextEtag = if (event.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && !event.externalEventId.isNullOrBlank()) {
+            GoogleCalendarSyncEngine.ETAG_PENDING_DELETE
+        } else {
+            event.externalEtag
+        }
+        val deleted = event.copy(
+            externalEtag = nextEtag,
+            updatedBy = currentUserId(),
+            updatedAt = now,
+            deletedAt = now,
+            syncStatus = SyncStatus.PENDING_DELETE
         )
+        organizerDao.upsertCalendarEvent(deleted)
         rescheduleRemindersAsync()
         refreshWidgetsAsync()
-        scope.launch { syncAll() }
+        scope.launch {
+            if (deleted.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && !deleted.externalCalendarId.isNullOrBlank()) {
+                pushSingleGoogleEventSilent(deleted)
+            }
+            syncAll()
+        }
     }
 
     suspend fun updateMyAccentColor(colorHex: String) {
@@ -4122,5 +4209,224 @@ class CartVrRepository(
             )
         )
         scope.launch { syncAll() }
+    }
+
+    // --- Google Calendar Two-Way Sync (Phase 4B) ---
+
+    suspend fun hasEnabledGoogleCalendars(): Boolean {
+        if (prefs.userRole.first() == "kid") return false
+        return householdDao.getCalendarSyncConfigsSnapshot().any { it.isEnabled }
+    }
+
+    suspend fun authorizeGoogleCalendar(): GoogleAuthOutcome {
+        val ctx = appContext ?: return GoogleAuthOutcome.Failed("App context unavailable.")
+        if (prefs.userRole.first() == "kid") {
+            return GoogleAuthOutcome.Failed("Google Calendar Sync is not available in Kids' View.")
+        }
+        return googleAuthManager.authorize(ctx)
+    }
+
+    suspend fun onGoogleTokenObtained(
+        accessToken: String,
+        alsoSync: Boolean = true
+    ): Result<GoogleSyncSummary> {
+        val ctx = appContext
+        if (prefs.userRole.first() == "kid") {
+            return Result.failure(IllegalStateException("Google Calendar Sync is not available in Kids' View."))
+        }
+        val listResult = runCatching {
+            googleSyncEngine.refreshCalendarList(accessToken)
+        }
+        if (listResult.isFailure) {
+            val err = listResult.exceptionOrNull()
+            if (err is GoogleAuthExpiredException && ctx != null) {
+                googleAuthManager.clearCachedToken(ctx, accessToken)
+                prefs.setGoogleCalendarNeedsReauth(true)
+            }
+            prefs.setGoogleCalendarLastError(err?.localizedMessage ?: "Failed to load Google Calendars")
+            return Result.failure(err ?: IllegalStateException("Failed to load Google Calendars"))
+        }
+        return if (alsoSync) {
+            syncGoogleCalendarsWithToken(accessToken)
+        } else {
+            Result.success(GoogleSyncSummary())
+        }
+    }
+
+    suspend fun syncGoogleCalendarsWithToken(accessToken: String): Result<GoogleSyncSummary> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("App context unavailable."))
+        if (prefs.userRole.first() == "kid") {
+            return Result.success(GoogleSyncSummary())
+        }
+        if (!networkMonitor.refresh()) {
+            return Result.failure(IllegalStateException("No internet connection."))
+        }
+        val userId = currentUserId() ?: return Result.failure(IllegalStateException("Not signed in to CartVR."))
+        val householdId = prefs.householdId.first() ?: resolveHouseholdId(userId)
+            ?: return Result.failure(IllegalStateException("Household not found."))
+
+        return googleSyncMutex.withLock {
+            try {
+                val summary = googleSyncEngine.syncEnabledCalendars(accessToken, userId, householdId)
+                rescheduleRemindersAsync()
+                refreshWidgetsAsync()
+                scope.launch { syncAll() }
+                Result.success(summary)
+            } catch (_: GoogleAuthExpiredException) {
+                googleAuthManager.clearCachedToken(ctx, accessToken)
+                when (val retryAuth = googleAuthManager.authorize(ctx)) {
+                    is GoogleAuthOutcome.Authorized -> {
+                        val retryResult = runCatching {
+                            googleSyncEngine.syncEnabledCalendars(retryAuth.accessToken, userId, householdId)
+                        }
+                        retryResult.onSuccess {
+                            rescheduleRemindersAsync()
+                            refreshWidgetsAsync()
+                            scope.launch { syncAll() }
+                        }.onFailure { err ->
+                            prefs.setGoogleCalendarLastError(err.localizedMessage ?: "Google Calendar sync failed")
+                        }
+                        retryResult
+                    }
+                    is GoogleAuthOutcome.NeedsConsent -> {
+                        val msg = "Google asked you to re-confirm Calendar permission."
+                        prefs.setGoogleCalendarNeedsReauth(true)
+                        prefs.setGoogleCalendarLastError(msg)
+                        Result.failure(GoogleAuthExpiredException(msg))
+                    }
+                    is GoogleAuthOutcome.Failed -> {
+                        prefs.setGoogleCalendarLastError(retryAuth.message)
+                        Result.failure(IllegalStateException(retryAuth.message))
+                    }
+                }
+            } catch (err: Throwable) {
+                prefs.setGoogleCalendarLastError(err.localizedMessage ?: "Google Calendar sync failed")
+                Result.failure(err)
+            }
+        }
+    }
+
+    suspend fun syncGoogleCalendarsSilent(): Result<GoogleSyncSummary> {
+        val ctx = appContext ?: return Result.success(GoogleSyncSummary())
+        if (prefs.userRole.first() == "kid") return Result.success(GoogleSyncSummary())
+        if (!networkMonitor.refresh()) return Result.success(GoogleSyncSummary())
+        if (currentUserId() == null) return Result.success(GoogleSyncSummary())
+        if (householdDao.getCalendarSyncConfigsSnapshot().none { it.isEnabled }) {
+            return Result.success(GoogleSyncSummary())
+        }
+
+        return when (val auth = googleAuthManager.authorize(ctx)) {
+            is GoogleAuthOutcome.Authorized -> syncGoogleCalendarsWithToken(auth.accessToken)
+            is GoogleAuthOutcome.NeedsConsent -> {
+                val msg = "Google Calendar access needs confirmation. Tap Reconnect in Calendar Sync."
+                prefs.setGoogleCalendarNeedsReauth(true)
+                prefs.setGoogleCalendarLastError(msg)
+                Result.failure(GoogleAuthExpiredException(msg))
+            }
+            is GoogleAuthOutcome.Failed -> {
+                prefs.setGoogleCalendarLastError(auth.message)
+                Result.failure(IllegalStateException(auth.message))
+            }
+        }
+    }
+
+    private suspend fun pushSingleGoogleEventSilent(event: CalendarEventEntity) {
+        val ctx = appContext ?: return
+        val calId = event.externalCalendarId ?: return
+        if (prefs.userRole.first() == "kid" || !networkMonitor.refresh()) return
+        val config = householdDao.getCalendarSyncConfigByExternalId(calId) ?: return
+        if (!config.isEnabled || !config.twoWayPush) return
+
+        googleSyncMutex.withLock {
+            val auth = googleAuthManager.authorize(ctx)
+            if (auth is GoogleAuthOutcome.Authorized) {
+                runCatching {
+                    googleSyncEngine.pushSingleEvent(auth.accessToken, event, config)
+                }.onFailure { err ->
+                    if (err is GoogleCalendarApiException && err.statusCode == 403) {
+                        householdDao.upsertCalendarSyncConfig(config.copy(twoWayPush = false))
+                    } else if (err is GoogleAuthExpiredException) {
+                        googleAuthManager.clearCachedToken(ctx, auth.accessToken)
+                        prefs.setGoogleCalendarNeedsReauth(true)
+                    }
+                }
+            } else if (auth is GoogleAuthOutcome.NeedsConsent) {
+                prefs.setGoogleCalendarNeedsReauth(true)
+            }
+        }
+    }
+
+    suspend fun updateCalendarSyncConfig(config: CalendarSyncConfigEntity) {
+        val previous = householdDao.getCalendarSyncConfigByExternalId(config.externalCalendarId)
+        householdDao.upsertCalendarSyncConfig(config)
+
+        val userId = currentUserId()
+        if (previous != null && previous.shareWithFamily != config.shareWithFamily && userId != null) {
+            val existingEvents = organizerDao.getExternalCalendarEventsForCalendar(
+                ownerId = userId,
+                externalCalendarId = config.externalCalendarId,
+                provider = GoogleCalendarSyncEngine.PROVIDER_GOOGLE
+            )
+            val now = Instant.now().toString()
+            val updatedEvents = existingEvents
+                .filter { it.deletedAt == null }
+                .map { ev ->
+                    ev.copy(
+                        isShared = config.shareWithFamily,
+                        assignedMemberIdsCsv = if (config.shareWithFamily) ev.assignedMemberIdsCsv else userId,
+                        updatedBy = userId,
+                        updatedAt = now,
+                        syncStatus = SyncStatus.PENDING_UPSERT
+                    )
+                }
+            if (updatedEvents.isNotEmpty()) {
+                organizerDao.upsertCalendarEvents(updatedEvents)
+                rescheduleRemindersAsync()
+                refreshWidgetsAsync()
+                scope.launch { syncAll() }
+            }
+        }
+
+        if (config.isEnabled && previous?.isEnabled != true) {
+            scope.launch { syncGoogleCalendarsSilent() }
+        }
+    }
+
+    suspend fun disconnectGoogleCalendar(removeSyncedCopies: Boolean) {
+        val ctx = appContext
+        if (ctx != null) {
+            val auth = googleAuthManager.authorize(ctx)
+            if (auth is GoogleAuthOutcome.Authorized) {
+                googleApiClient.revokeTokenBestEffort(auth.accessToken)
+                googleAuthManager.clearCachedToken(ctx, auth.accessToken)
+            }
+        }
+        householdDao.clearCalendarSyncConfigs()
+        prefs.clearGoogleCalendarData()
+
+        val userId = currentUserId()
+        if (removeSyncedCopies && userId != null) {
+            val syncedEvents = organizerDao.getActiveExternalCalendarEventsForOwner(
+                ownerId = userId,
+                provider = GoogleCalendarSyncEngine.PROVIDER_GOOGLE
+            )
+            if (syncedEvents.isNotEmpty()) {
+                val now = Instant.now().toString()
+                organizerDao.upsertCalendarEvents(
+                    syncedEvents.map { ev ->
+                        ev.copy(
+                            externalEtag = GoogleCalendarSyncEngine.ETAG_DELETED,
+                            updatedBy = userId,
+                            updatedAt = now,
+                            deletedAt = now,
+                            syncStatus = SyncStatus.PENDING_DELETE
+                        )
+                    }
+                )
+                rescheduleRemindersAsync()
+                refreshWidgetsAsync()
+                scope.launch { syncAll() }
+            }
+        }
     }
 }

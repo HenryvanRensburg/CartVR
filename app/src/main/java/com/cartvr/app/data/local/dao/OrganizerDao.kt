@@ -144,6 +144,51 @@ interface OrganizerDao {
     @Query("SELECT * FROM calendar_events WHERE id = :id LIMIT 1")
     suspend fun getCalendarEventById(id: String): CalendarEventEntity?
 
+    @Query(
+        """
+        SELECT * FROM calendar_events
+        WHERE ownerId = :ownerId
+          AND externalProvider = :provider
+          AND externalCalendarId = :externalCalendarId
+          AND externalEventId = :externalEventId
+          AND deletedAt IS NULL
+        LIMIT 1
+        """
+    )
+    suspend fun findCalendarEventByExternalKey(
+        ownerId: String,
+        provider: String,
+        externalCalendarId: String,
+        externalEventId: String
+    ): CalendarEventEntity?
+
+    @Query(
+        """
+        SELECT * FROM calendar_events
+        WHERE ownerId = :ownerId
+          AND externalProvider = :provider
+          AND externalCalendarId = :externalCalendarId
+        """
+    )
+    suspend fun getExternalCalendarEventsForCalendar(
+        ownerId: String,
+        externalCalendarId: String,
+        provider: String = "google"
+    ): List<CalendarEventEntity>
+
+    @Query(
+        """
+        SELECT * FROM calendar_events
+        WHERE ownerId = :ownerId
+          AND externalProvider = :provider
+          AND deletedAt IS NULL
+        """
+    )
+    suspend fun getActiveExternalCalendarEventsForOwner(
+        ownerId: String,
+        provider: String = "google"
+    ): List<CalendarEventEntity>
+
     @Query("SELECT * FROM calendar_events WHERE syncStatus != '${SyncStatus.SYNCED}'")
     suspend fun getPendingCalendarEvents(): List<CalendarEventEntity>
 

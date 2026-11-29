@@ -60,7 +60,7 @@ class CartVRApplication : Application() {
         updater = GitHubUpdater(this)
 
         appScope.launch {
-            if (preferences.notificationsEnabled.first()) {
+            if (preferences.notificationsEnabled.first() || repository.hasEnabledGoogleCalendars()) {
                 ListSyncWorker.WorkScheduler.schedule(this@CartVRApplication)
             }
             ReminderScheduler.rescheduleAll(

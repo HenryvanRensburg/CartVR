@@ -95,6 +95,7 @@ import com.cartvr.app.ui.pantry.AddEditPantryItemSheet
 import com.cartvr.app.ui.pantry.isLowOrEmpty
 import com.cartvr.app.ui.scanner.BarcodeScannerDialog
 import com.cartvr.app.ui.scanner.ScannedItemSheet
+import com.cartvr.app.ui.settings.CalendarSyncScreen
 import com.cartvr.app.ui.settings.SettingsScreen
 import com.cartvr.app.ui.shopping.ShoppingHubScreen
 import com.cartvr.app.ui.shopping.ShoppingSubTab
@@ -239,6 +240,14 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val reusableChecklistItems by viewModel.reusableChecklistItems.collectAsStateWithLifecycle()
     val logbookEntries by viewModel.logbookEntries.collectAsStateWithLifecycle()
     val pinboardNotes by viewModel.pinboardNotes.collectAsStateWithLifecycle()
+    val calendarSyncConfigs by viewModel.calendarSyncConfigs.collectAsStateWithLifecycle()
+    val googleCalendarAccountEmail by viewModel.googleCalendarAccountEmail.collectAsStateWithLifecycle()
+    val googleCalendarLastSyncedAt by viewModel.googleCalendarLastSyncedAt.collectAsStateWithLifecycle()
+    val googleCalendarLastError by viewModel.googleCalendarLastError.collectAsStateWithLifecycle()
+    val googleCalendarNeedsReauth by viewModel.googleCalendarNeedsReauth.collectAsStateWithLifecycle()
+    val googleWritableCalendarIds by viewModel.googleWritableCalendarIds.collectAsStateWithLifecycle()
+    val isSyncingGoogleCalendar by viewModel.isSyncingGoogleCalendar.collectAsStateWithLifecycle()
+    val googleConsentIntent by viewModel.googleConsentIntent.collectAsStateWithLifecycle()
     val actionableBanner by viewModel.actionableBanner.collectAsStateWithLifecycle()
     val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
     val pendingQuickAddEvent by viewModel.pendingQuickAddEvent.collectAsStateWithLifecycle()
@@ -1069,7 +1078,31 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
                     onSignOut = { viewModel.signOut() },
                     adminPreviewKidMode = adminPreviewKidMode,
-                    onAdminPreviewKidModeChanged = { viewModel.setAdminPreviewKidMode(it) }
+                    onAdminPreviewKidModeChanged = { viewModel.setAdminPreviewKidMode(it) },
+                    googleCalendarAccountEmail = googleCalendarAccountEmail,
+                    enabledGoogleCalendarCount = calendarSyncConfigs.count { it.isEnabled },
+                    googleCalendarNeedsReauth = googleCalendarNeedsReauth,
+                    onOpenCalendarSync = { navController.navigate("calendar_sync") }
+                )
+            }
+
+            composable("calendar_sync") {
+                CalendarSyncScreen(
+                    accountEmail = googleCalendarAccountEmail,
+                    lastSyncedAt = googleCalendarLastSyncedAt,
+                    lastError = googleCalendarLastError,
+                    needsReauth = googleCalendarNeedsReauth,
+                    isSyncing = isSyncingGoogleCalendar,
+                    configs = calendarSyncConfigs,
+                    writableCalendarIds = googleWritableCalendarIds,
+                    googleConsentIntent = googleConsentIntent,
+                    onBack = { navController.popBackStack() },
+                    onConsumeConsentIntent = { viewModel.consumeGoogleConsentIntent() },
+                    onConsentResult = { data -> viewModel.onGoogleConsentResult(data) },
+                    onConnectOrRefreshList = { viewModel.connectOrRefreshGoogleCalendar() },
+                    onSyncNow = { viewModel.syncGoogleCalendarsNow() },
+                    onUpdateConfig = { config -> viewModel.updateCalendarSyncConfig(config) },
+                    onDisconnect = { removeCopies -> viewModel.disconnectGoogleCalendar(removeCopies) }
                 )
             }
 
@@ -1485,11 +1518,13 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             initialDate = selectedCalendarDate,
             occurrenceDate = editingEventOccurrenceDate,
             profiles = householdProfiles,
+            twoWayGoogleCalendars = calendarSyncConfigs.filter { it.isEnabled && it.twoWayPush },
+            allGoogleCalendars = calendarSyncConfigs,
             onDismiss = {
                 showEventSheet = false
                 editingEvent = null
             },
-            onSave = { title, location, notes, date, isAllDay, startTime, endTime, isShared, assignedIds, colorHex, rrule, reminderMin ->
+            onSave = { title, location, notes, date, isAllDay, startTime, endTime, isShared, assignedIds, colorHex, rrule, reminderMin, externalCalId ->
                 viewModel.saveCalendarEvent(
                     existing = liveEditingEvent,
                     title = title,
@@ -1503,7 +1538,8 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     assignedMemberIds = assignedIds,
                     colorHex = colorHex,
                     recurrenceRule = rrule,
-                    reminderMinutesBefore = reminderMin
+                    reminderMinutesBefore = reminderMin,
+                    externalCalendarId = externalCalId
                 )
                 selectedCalendarDateIso = date.toString()
                 showEventSheet = false

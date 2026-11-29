@@ -1,12 +1,17 @@
 package com.cartvr.app.ui
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.cartvr.app.CartVRApplication
+import com.cartvr.app.data.calendar.GoogleAuthOutcome
+import com.cartvr.app.data.calendar.GoogleCalendarAuthManager
 import com.cartvr.app.data.local.entity.CalendarEventEntity
+import com.cartvr.app.data.local.entity.CalendarSyncConfigEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.GroceryTripEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
@@ -388,6 +393,44 @@ class CartVrViewModel(
         emptyList()
     )
 
+    val calendarSyncConfigs: StateFlow<List<CalendarSyncConfigEntity>> = repository.calendarSyncConfigs.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val googleCalendarAccountEmail: StateFlow<String?> = repository.googleCalendarAccountEmail.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
+    val googleCalendarLastSyncedAt: StateFlow<String?> = repository.googleCalendarLastSyncedAt.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
+    val googleCalendarLastError: StateFlow<String?> = repository.googleCalendarLastError.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        null
+    )
+
+    val googleCalendarNeedsReauth: StateFlow<Boolean> = repository.googleCalendarNeedsReauth.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        false
+    )
+
+    val googleWritableCalendarIds: StateFlow<Set<String>> = repository.googleWritableCalendarIds
+
+    private val _isSyncingGoogleCalendar = MutableStateFlow(false)
+    val isSyncingGoogleCalendar: StateFlow<Boolean> = _isSyncingGoogleCalendar.asStateFlow()
+
+    private val _googleConsentIntent = MutableStateFlow<PendingIntent?>(null)
+    val googleConsentIntent: StateFlow<PendingIntent?> = _googleConsentIntent.asStateFlow()
+
     val notificationsEnabled: StateFlow<Boolean> = prefs.notificationsEnabled.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
@@ -575,7 +618,9 @@ class CartVrViewModel(
                 }
                 ListSyncWorker.WorkScheduler.schedule(appContext)
             } else {
-                ListSyncWorker.WorkScheduler.cancel(appContext)
+                if (!repository.hasEnabledGoogleCalendars()) {
+                    ListSyncWorker.WorkScheduler.cancel(appContext)
+                }
                 LiveSyncService.stop(appContext)
                 prefs.setLiveMode(enabled = false, stopAtMs = 0L)
             }
@@ -906,6 +951,7 @@ class CartVrViewModel(
         viewModelScope.launch {
             repository.syncAll(force = true)
             repository.ensureRealtimeSubscribed()
+            launch { repository.syncGoogleCalendarsSilent() }
         }
     }
 
@@ -1764,7 +1810,8 @@ class CartVrViewModel(
         assignedMemberIds: List<String>,
         colorHex: String?,
         recurrenceRule: String?,
-        reminderMinutesBefore: Int?
+        reminderMinutesBefore: Int?,
+        externalCalendarId: String? = null
     ) {
         viewModelScope.launch {
             repository.saveCalendarEvent(
@@ -1780,8 +1827,133 @@ class CartVrViewModel(
                 assignedMemberIds = assignedMemberIds,
                 colorHex = colorHex,
                 recurrenceRule = recurrenceRule,
-                reminderMinutesBefore = reminderMinutesBefore
+                reminderMinutesBefore = reminderMinutesBefore,
+                externalCalendarId = externalCalendarId
             )
+        }
+    }
+
+    // --- Google Calendar Sync (Phase 4B) ---
+
+    fun consumeGoogleConsentIntent() {
+        _googleConsentIntent.value = null
+    }
+
+    fun connectOrRefreshGoogleCalendar() {
+        viewModelScope.launch {
+            _isSyncingGoogleCalendar.value = true
+            when (val auth = repository.authorizeGoogleCalendar()) {
+                is GoogleAuthOutcome.Authorized -> {
+                    val result = repository.onGoogleTokenObtained(auth.accessToken, alsoSync = true)
+                    result.onSuccess { summary ->
+                        if (repository.hasEnabledGoogleCalendars()) {
+                            ListSyncWorker.WorkScheduler.schedule(appContext)
+                        }
+                        _statusBanner.value = if (summary.calendarsSynced > 0) {
+                            "Google Calendar synced"
+                        } else {
+                            "Google account connected — choose calendars to sync"
+                        }
+                    }.onFailure { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to load Google Calendars"
+                    }
+                }
+                is GoogleAuthOutcome.NeedsConsent -> {
+                    _googleConsentIntent.value = auth.pendingIntent
+                }
+                is GoogleAuthOutcome.Failed -> {
+                    prefs.setGoogleCalendarLastError(auth.message)
+                    _statusBanner.value = auth.message
+                }
+            }
+            _isSyncingGoogleCalendar.value = false
+        }
+    }
+
+    fun onGoogleConsentResult(data: Intent?) {
+        viewModelScope.launch {
+            _isSyncingGoogleCalendar.value = true
+            val tokenResult = GoogleCalendarAuthManager().extractTokenFromActivityResult(appContext, data)
+            tokenResult.fold(
+                onSuccess = { token ->
+                    val syncRes = repository.onGoogleTokenObtained(token, alsoSync = true)
+                    syncRes.onSuccess { summary ->
+                        if (repository.hasEnabledGoogleCalendars()) {
+                            ListSyncWorker.WorkScheduler.schedule(appContext)
+                        }
+                        _statusBanner.value = if (summary.calendarsSynced > 0) {
+                            "Google Calendar connected & synced"
+                        } else {
+                            "Google account connected — pick calendars to sync"
+                        }
+                    }.onFailure { err ->
+                        _statusBanner.value = err.localizedMessage ?: "Failed to fetch calendars"
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.localizedMessage ?: "Google Calendar authorization cancelled"
+                    prefs.setGoogleCalendarLastError(msg)
+                    _statusBanner.value = msg
+                }
+            )
+            _isSyncingGoogleCalendar.value = false
+        }
+    }
+
+    fun syncGoogleCalendarsNow() {
+        viewModelScope.launch {
+            _isSyncingGoogleCalendar.value = true
+            when (val auth = repository.authorizeGoogleCalendar()) {
+                is GoogleAuthOutcome.Authorized -> {
+                    repository.syncGoogleCalendarsWithToken(auth.accessToken)
+                        .onSuccess { summary ->
+                            val totalChanges = summary.pulledCount + summary.pushedCount + summary.deletedCount
+                            _statusBanner.value = when {
+                                summary.calendarsSynced == 0 -> "Turn on at least one calendar to sync"
+                                totalChanges == 0 -> "Google Calendar is up to date"
+                                else -> "Google Calendar synced ($totalChanges updated)"
+                            }
+                        }
+                        .onFailure { err ->
+                            _statusBanner.value = err.localizedMessage ?: "Google Calendar sync failed"
+                        }
+                }
+                is GoogleAuthOutcome.NeedsConsent -> {
+                    _googleConsentIntent.value = auth.pendingIntent
+                }
+                is GoogleAuthOutcome.Failed -> {
+                    prefs.setGoogleCalendarLastError(auth.message)
+                    _statusBanner.value = auth.message
+                }
+            }
+            _isSyncingGoogleCalendar.value = false
+        }
+    }
+
+    fun updateCalendarSyncConfig(config: CalendarSyncConfigEntity) {
+        viewModelScope.launch {
+            repository.updateCalendarSyncConfig(config)
+            if (config.isEnabled || prefs.notificationsEnabled.first() || repository.hasEnabledGoogleCalendars()) {
+                ListSyncWorker.WorkScheduler.schedule(appContext)
+            } else {
+                ListSyncWorker.WorkScheduler.cancel(appContext)
+            }
+        }
+    }
+
+    fun disconnectGoogleCalendar(removeSyncedCopies: Boolean) {
+        viewModelScope.launch {
+            _isSyncingGoogleCalendar.value = true
+            repository.disconnectGoogleCalendar(removeSyncedCopies)
+            if (!prefs.notificationsEnabled.first()) {
+                ListSyncWorker.WorkScheduler.cancel(appContext)
+            }
+            _isSyncingGoogleCalendar.value = false
+            _statusBanner.value = if (removeSyncedCopies) {
+                "Disconnected Google Calendar & removed synced events"
+            } else {
+                "Disconnected Google Calendar"
+            }
         }
     }
 

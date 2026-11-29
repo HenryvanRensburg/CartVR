@@ -140,6 +140,12 @@ interface HouseholdDao {
     @Query("SELECT * FROM calendar_sync_configs ORDER BY displayName COLLATE NOCASE ASC")
     fun observeCalendarSyncConfigs(): Flow<List<CalendarSyncConfigEntity>>
 
+    @Query("SELECT * FROM calendar_sync_configs ORDER BY displayName COLLATE NOCASE ASC")
+    suspend fun getCalendarSyncConfigsSnapshot(): List<CalendarSyncConfigEntity>
+
+    @Query("SELECT * FROM calendar_sync_configs WHERE externalCalendarId = :externalCalendarId LIMIT 1")
+    suspend fun getCalendarSyncConfigByExternalId(externalCalendarId: String): CalendarSyncConfigEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCalendarSyncConfig(config: CalendarSyncConfigEntity)
 

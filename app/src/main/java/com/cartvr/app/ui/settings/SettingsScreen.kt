@@ -26,12 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
@@ -126,7 +128,11 @@ fun SettingsScreen(
     onCheckForUpdates: () -> Unit,
     onSignOut: () -> Unit,
     adminPreviewKidMode: Boolean = false,
-    onAdminPreviewKidModeChanged: (Boolean) -> Unit = {}
+    onAdminPreviewKidModeChanged: (Boolean) -> Unit = {},
+    googleCalendarAccountEmail: String? = null,
+    enabledGoogleCalendarCount: Int = 0,
+    googleCalendarNeedsReauth: Boolean = false,
+    onOpenCalendarSync: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -780,6 +786,67 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Google Calendar Sync Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarMonth,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Google Calendar Sync",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    }
+                    val calStatusText = when {
+                        googleCalendarNeedsReauth -> "Action needed: tap to reconnect your Google account."
+                        !googleCalendarAccountEmail.isNullOrBlank() ->
+                            "Connected: $googleCalendarAccountEmail • $enabledGoogleCalendarCount calendar${if (enabledGoogleCalendarCount == 1) "" else "s"} syncing"
+                        else -> "Connect your own Google Calendar (private by default)."
+                    }
+                    Text(
+                        text = calStatusText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (googleCalendarNeedsReauth) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    OutlinedButton(
+                        onClick = onOpenCalendarSync,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null)
+                        Text(
+                            if (googleCalendarAccountEmail.isNullOrBlank()) {
+                                "  Connect Google Calendar"
+                            } else {
+                                "  Manage Calendar Sync"
+                            }
+                        )
                     }
                 }
             }

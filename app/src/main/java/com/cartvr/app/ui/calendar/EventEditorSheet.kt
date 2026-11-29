@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Today
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +43,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.cartvr.app.data.local.entity.CalendarEventEntity
+import com.cartvr.app.data.local.entity.CalendarSyncConfigEntity
 import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.domain.CalendarRecurrence
 import com.cartvr.app.ui.components.ListVisuals
@@ -79,6 +82,8 @@ fun EventEditorSheet(
     initialDate: LocalDate,
     occurrenceDate: LocalDate,
     profiles: List<HouseholdProfileEntity>,
+    twoWayGoogleCalendars: List<CalendarSyncConfigEntity> = emptyList(),
+    allGoogleCalendars: List<CalendarSyncConfigEntity> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (
         title: String,
@@ -92,7 +97,8 @@ fun EventEditorSheet(
         assignedMemberIds: List<String>,
         colorHex: String?,
         recurrenceRule: String?,
-        reminderMinutesBefore: Int?
+        reminderMinutesBefore: Int?,
+        externalCalendarId: String?
     ) -> Unit,
     onDeleteSeries: (CalendarEventEntity) -> Unit,
     onStopRepeatingFromDate: (CalendarEventEntity, LocalDate) -> Unit
@@ -132,6 +138,9 @@ fun EventEditorSheet(
     }
     var reminderMinutes by remember {
         mutableStateOf(editingEvent?.reminderMinutesBefore)
+    }
+    var selectedExternalCalendarId by remember {
+        mutableStateOf(editingEvent?.externalCalendarId)
     }
 
     var showDatePicker by remember { mutableStateOf(false) }
@@ -408,6 +417,97 @@ fun EventEditorSheet(
                 }
             }
 
+            // Google Calendar link indicator / selector
+            if (editingEvent?.externalProvider == "google") {
+                val linkedConfig = allGoogleCalendars.firstOrNull {
+                    it.externalCalendarId == editingEvent.externalCalendarId
+                }
+                val calTitle = linkedConfig?.displayName
+                    ?: editingEvent.externalCalendarId
+                    ?: "Google Calendar"
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Sync,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Synced with Google: $calTitle",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = if (linkedConfig?.twoWayPush == true) {
+                                    "Edits & deletes here push back to Google"
+                                } else {
+                                    "Pulled from Google (turn on Two-Way Push in Settings to send edits back)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+            } else if (twoWayGoogleCalendars.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Sync,
+                            null,
+                            Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "Sync to Google Calendar (Optional)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedExternalCalendarId == null,
+                            onClick = { selectedExternalCalendarId = null },
+                            label = { Text("CartVR Only") }
+                        )
+                        twoWayGoogleCalendars.forEach { cal ->
+                            val dotColor = ListVisuals.parseColor(cal.colorHex)
+                            FilterChip(
+                                selected = selectedExternalCalendarId == cal.externalCalendarId,
+                                onClick = { selectedExternalCalendarId = cal.externalCalendarId },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                },
+                                label = { Text(cal.displayName) }
+                            )
+                        }
+                    }
+                }
+            }
+
             // Notes
             OutlinedTextField(
                 value = notes,
@@ -448,7 +548,8 @@ fun EventEditorSheet(
                                 selectedMembers,
                                 editingEvent?.colorHex,
                                 CalendarRecurrence.buildRRule(repeatFreq, repeatUntilDate),
-                                reminderMinutes
+                                reminderMinutes,
+                                selectedExternalCalendarId
                             )
                         }
                     },

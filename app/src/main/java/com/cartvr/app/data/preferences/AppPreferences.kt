@@ -52,6 +52,11 @@ class AppPreferences(private val context: Context) {
         val SHOW_ITEM_PRICES = booleanPreferencesKey("show_item_prices")
         val MONTHLY_GROCERY_BUDGET = doublePreferencesKey("monthly_grocery_budget")
         val ADMIN_PREVIEW_KID_MODE = booleanPreferencesKey("admin_preview_kid_mode")
+
+        val GOOGLE_CALENDAR_ACCOUNT_EMAIL = stringPreferencesKey("google_calendar_account_email")
+        val GOOGLE_CALENDAR_LAST_SYNCED_AT = stringPreferencesKey("google_calendar_last_synced_at")
+        val GOOGLE_CALENDAR_LAST_ERROR = stringPreferencesKey("google_calendar_last_error")
+        val GOOGLE_CALENDAR_NEEDS_REAUTH = booleanPreferencesKey("google_calendar_needs_reauth")
     }
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
@@ -100,6 +105,19 @@ class AppPreferences(private val context: Context) {
     }
     val monthlyGroceryBudget: Flow<Double?> = context.dataStore.data.map { prefs ->
         prefs[Keys.MONTHLY_GROCERY_BUDGET]?.takeIf { it > 0.0 }
+    }
+
+    val googleCalendarAccountEmail: Flow<String?> = context.dataStore.data.map {
+        it[Keys.GOOGLE_CALENDAR_ACCOUNT_EMAIL]
+    }
+    val googleCalendarLastSyncedAt: Flow<String?> = context.dataStore.data.map {
+        it[Keys.GOOGLE_CALENDAR_LAST_SYNCED_AT]
+    }
+    val googleCalendarLastError: Flow<String?> = context.dataStore.data.map {
+        it[Keys.GOOGLE_CALENDAR_LAST_ERROR]
+    }
+    val googleCalendarNeedsReauth: Flow<Boolean> = context.dataStore.data.map {
+        it[Keys.GOOGLE_CALENDAR_NEEDS_REAUTH] ?: false
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -204,6 +222,49 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.ADMIN_PREVIEW_KID_MODE] = enabled }
     }
 
+    suspend fun setGoogleCalendarAccountEmail(email: String?) {
+        context.dataStore.edit {
+            if (email.isNullOrBlank()) {
+                it.remove(Keys.GOOGLE_CALENDAR_ACCOUNT_EMAIL)
+            } else {
+                it[Keys.GOOGLE_CALENDAR_ACCOUNT_EMAIL] = email
+            }
+        }
+    }
+
+    suspend fun setGoogleCalendarLastSyncedAt(isoTimestamp: String?) {
+        context.dataStore.edit {
+            if (isoTimestamp.isNullOrBlank()) {
+                it.remove(Keys.GOOGLE_CALENDAR_LAST_SYNCED_AT)
+            } else {
+                it[Keys.GOOGLE_CALENDAR_LAST_SYNCED_AT] = isoTimestamp
+            }
+        }
+    }
+
+    suspend fun setGoogleCalendarLastError(error: String?) {
+        context.dataStore.edit {
+            if (error.isNullOrBlank()) {
+                it.remove(Keys.GOOGLE_CALENDAR_LAST_ERROR)
+            } else {
+                it[Keys.GOOGLE_CALENDAR_LAST_ERROR] = error
+            }
+        }
+    }
+
+    suspend fun setGoogleCalendarNeedsReauth(needsReauth: Boolean) {
+        context.dataStore.edit { it[Keys.GOOGLE_CALENDAR_NEEDS_REAUTH] = needsReauth }
+    }
+
+    suspend fun clearGoogleCalendarData() {
+        context.dataStore.edit {
+            it.remove(Keys.GOOGLE_CALENDAR_ACCOUNT_EMAIL)
+            it.remove(Keys.GOOGLE_CALENDAR_LAST_SYNCED_AT)
+            it.remove(Keys.GOOGLE_CALENDAR_LAST_ERROR)
+            it.remove(Keys.GOOGLE_CALENDAR_NEEDS_REAUTH)
+        }
+    }
+
     suspend fun clearSessionData() {
         context.dataStore.edit {
             it.remove(Keys.HOUSEHOLD_ID)
@@ -218,6 +279,10 @@ class AppPreferences(private val context: Context) {
             it.remove(Keys.SCHEDULED_ALARM_IDS)
             it.remove(Keys.MONTHLY_GROCERY_BUDGET)
             it.remove(Keys.ADMIN_PREVIEW_KID_MODE)
+            it.remove(Keys.GOOGLE_CALENDAR_ACCOUNT_EMAIL)
+            it.remove(Keys.GOOGLE_CALENDAR_LAST_SYNCED_AT)
+            it.remove(Keys.GOOGLE_CALENDAR_LAST_ERROR)
+            it.remove(Keys.GOOGLE_CALENDAR_NEEDS_REAUTH)
         }
     }
 }

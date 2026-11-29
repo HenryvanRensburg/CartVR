@@ -20,16 +20,32 @@ class ListSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? CartVRApplication ?: return Result.success()
-        val enabled = app.preferences.notificationsEnabled.first()
-        if (!enabled) return Result.success()
+        val notifEnabled = app.preferences.notificationsEnabled.first()
+        val hasGoogleCalendars = app.repository.hasEnabledGoogleCalendars()
+        if (!notifEnabled && !hasGoogleCalendars) return Result.success()
 
         if (LiveSyncService.isRunning.value) {
             app.repository.ensureRealtimeSubscribed()
+            if (hasGoogleCalendars) {
+                runCatching { app.repository.syncGoogleCalendarsSilent() }
+            }
             return Result.success()
         }
 
         return try {
-            app.repository.pollAndNotifyBackgroundChanges()
+            if (hasGoogleCalendars) {
+                runCatching { app.repository.syncGoogleCalendarsSilent() }
+            }
+            if (notifEnabled) {
+                app.repository.pollAndNotifyBackgroundChanges()
+            } else if (hasGoogleCalendars) {
+                app.repository.syncAll(force = true)
+                ReminderScheduler.rescheduleAll(
+                    context = applicationContext,
+                    organizerDao = app.database.organizerDao(),
+                    prefs = app.preferences
+                )
+            }
             com.cartvr.app.widget.WidgetUpdater.refreshAllNow(applicationContext)
             Result.success()
         } catch (_: IOException) {
