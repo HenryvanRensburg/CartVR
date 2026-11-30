@@ -195,16 +195,19 @@ object RecipeTextParser {
             if (urlRegex.matches(strippedLine)) continue
 
             // Check metadata lines
-            servingsRegex.matchEntire(strippedLine)?.let { m ->
-                servings = m.groupValues[1].toIntOrNull()?.coerceIn(1, 50) ?: servings
+            val servingsMatch = servingsRegex.matchEntire(strippedLine)
+            if (servingsMatch != null) {
+                servings = servingsMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 50) ?: servings
                 continue
             }
-            prepMetaRegex.matchEntire(strippedLine)?.let { m ->
-                prepMinutes = m.groupValues[1].toIntOrNull()?.coerceIn(0, 600) ?: prepMinutes
+            val prepMatch = prepMetaRegex.matchEntire(strippedLine)
+            if (prepMatch != null) {
+                prepMinutes = prepMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 600) ?: prepMinutes
                 continue
             }
-            cookMetaRegex.matchEntire(strippedLine)?.let { m ->
-                cookMinutes = m.groupValues[1].toIntOrNull()?.coerceIn(0, 600) ?: cookMinutes
+            val cookMatch = cookMetaRegex.matchEntire(strippedLine)
+            if (cookMatch != null) {
+                cookMinutes = cookMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 600) ?: cookMinutes
                 continue
             }
 
