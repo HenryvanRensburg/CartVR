@@ -64,6 +64,7 @@ import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.domain.MealSlot
+import com.cartvr.app.domain.ParsedRecipeDraft
 import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.auth.AcceptInviteScreen
 import com.cartvr.app.ui.auth.LoginScreen
@@ -90,12 +91,14 @@ import com.cartvr.app.ui.loyalty.LoyaltyWalletScreen
 import com.cartvr.app.ui.meals.MealPlanSlotSheet
 import com.cartvr.app.ui.meals.RecipeDetailScreen
 import com.cartvr.app.ui.meals.RecipeEditorSheet
+import com.cartvr.app.ui.meals.RecipeImportSheet
 import com.cartvr.app.ui.meals.SendIngredientsSheet
 import com.cartvr.app.ui.pantry.AddEditPantryItemSheet
 import com.cartvr.app.ui.pantry.isLowOrEmpty
 import com.cartvr.app.ui.scanner.BarcodeScannerDialog
 import com.cartvr.app.ui.scanner.ScannedItemSheet
 import com.cartvr.app.ui.settings.CalendarSyncScreen
+import com.cartvr.app.ui.settings.DiagnosticsScreen
 import com.cartvr.app.ui.settings.SettingsScreen
 import com.cartvr.app.ui.shopping.ShoppingHubScreen
 import com.cartvr.app.ui.shopping.ShoppingSubTab
@@ -300,6 +303,8 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
 
     var showRecipeEditorSheet by remember { mutableStateOf(false) }
     var editingRecipe by remember { mutableStateOf<RecipeEntity?>(null) }
+    var showRecipeImportSheet by remember { mutableStateOf(false) }
+    var pendingRecipeDraft by remember { mutableStateOf<ParsedRecipeDraft?>(null) }
 
     var showMealPlanSlotSheet by remember { mutableStateOf(false) }
     var editingMealEntry by remember { mutableStateOf<MealPlanEntryEntity?>(null) }
@@ -854,7 +859,11 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     },
                     onCreateRecipe = {
                         editingRecipe = null
+                        pendingRecipeDraft = null
                         showRecipeEditorSheet = true
+                    },
+                    onImportRecipe = {
+                        showRecipeImportSheet = true
                     },
                     onPlanRecipe = { recipe ->
                         editingMealEntry = null
@@ -1082,7 +1091,15 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     googleCalendarAccountEmail = googleCalendarAccountEmail,
                     enabledGoogleCalendarCount = calendarSyncConfigs.count { it.isEnabled },
                     googleCalendarNeedsReauth = googleCalendarNeedsReauth,
-                    onOpenCalendarSync = { navController.navigate("calendar_sync") }
+                    onOpenCalendarSync = { navController.navigate("calendar_sync") },
+                    onOpenDiagnostics = { navController.navigate("diagnostics") }
+                )
+            }
+
+            composable("diagnostics") {
+                DiagnosticsScreen(
+                    onBack = { navController.popBackStack() },
+                    onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                 )
             }
 
@@ -1617,6 +1634,28 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             },
             onImportToTasks = { taskListId, parentTaskId, titles ->
                 viewModel.importSharedTasks(taskListId, parentTaskId, titles)
+            },
+            onSaveImportedRecipe = { draft ->
+                viewModel.saveRecipe(
+                    existingId = null,
+                    title = draft.title,
+                    category = draft.category,
+                    tagsCsv = "",
+                    servings = draft.servings,
+                    prepMinutes = draft.prepMinutes,
+                    cookMinutes = draft.cookMinutes,
+                    steps = draft.steps,
+                    notes = draft.notes,
+                    isShared = true,
+                    ingredients = draft.ingredients
+                ) { saved ->
+                    navController.navigate("recipe/${saved.id}")
+                }
+            },
+            onReviewRecipeInEditor = { draft ->
+                editingRecipe = null
+                pendingRecipeDraft = draft
+                showRecipeEditorSheet = true
             }
         )
     }
@@ -1747,6 +1786,20 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         )
     }
 
+    if (showRecipeImportSheet) {
+        RecipeImportSheet(
+            categories = categories,
+            history = history,
+            onDismiss = { showRecipeImportSheet = false },
+            onParsed = { draft ->
+                editingRecipe = null
+                pendingRecipeDraft = draft
+                showRecipeImportSheet = false
+                showRecipeEditorSheet = true
+            }
+        )
+    }
+
     if (showRecipeEditorSheet) {
         val editIngs = editingRecipe?.let { rec ->
             recipeIngredients.filter { it.recipeId == rec.id }
@@ -1755,9 +1808,11 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             initialRecipe = editingRecipe,
             initialIngredients = editIngs,
             categories = categories,
+            prefilledDraft = if (editingRecipe == null) pendingRecipeDraft else null,
             onDismiss = {
                 showRecipeEditorSheet = false
                 editingRecipe = null
+                pendingRecipeDraft = null
             },
             onSave = { title, cat, tagsCsv, servings, prepMin, cookMin, steps, notes, isShared, ings ->
                 val wasCreating = editingRecipe == null
@@ -1780,6 +1835,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                 }
                 showRecipeEditorSheet = false
                 editingRecipe = null
+                pendingRecipeDraft = null
             }
         )
     }

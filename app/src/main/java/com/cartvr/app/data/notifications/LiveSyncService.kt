@@ -9,6 +9,8 @@ import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.cartvr.app.CartVRApplication
+import com.cartvr.app.data.diagnostics.CrashLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,7 +24,9 @@ import kotlinx.coroutines.launch
 
 class LiveSyncService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CrashLogger.coroutineExceptionHandler("LiveSyncService") { applicationContext }
+    )
     private var monitorJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -43,30 +47,56 @@ class LiveSyncService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(
-            this,
-            NotificationHelper.LIVE_SYNC_NOTIFICATION_ID,
-            notification,
-            fgType
-        )
+        val fgStarted = try {
+            ServiceCompat.startForeground(
+                this,
+                NotificationHelper.LIVE_SYNC_NOTIFICATION_ID,
+                notification,
+                fgType
+            )
+            true
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(this, "LiveSyncService.startForeground", t)
+            false
+        }
+        if (!fgStarted) {
+            _isRunning.value = false
+            val app = applicationContext as? CartVRApplication
+            serviceScope.launch {
+                runCatching { app?.preferences?.setLiveMode(enabled = false, stopAtMs = 0L) }
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         _isRunning.value = true
 
-        val app = applicationContext as CartVRApplication
+        val app = applicationContext as? CartVRApplication
+        if (app == null) {
+            deactivateAndStop()
+            return START_NOT_STICKY
+        }
         monitorJob?.cancel()
         monitorJob = serviceScope.launch {
-            app.preferences.setLiveMode(enabled = true, stopAtMs = stopAtMs)
-            app.repository.awaitAuthReady()
-            app.repository.syncAll(force = true)
-            app.repository.ensureRealtimeSubscribed(forceReconnect = true)
+            try {
+                app.preferences.setLiveMode(enabled = true, stopAtMs = stopAtMs)
+                app.repository.awaitAuthReady()
+                app.repository.syncAll(force = true)
+                app.repository.ensureRealtimeSubscribed(forceReconnect = true)
 
-            while (System.currentTimeMillis() < stopAtMs) {
-                delay(60_000L)
-                if (System.currentTimeMillis() >= stopAtMs) break
-                app.repository.ensureRealtimeSubscribed()
+                while (System.currentTimeMillis() < stopAtMs) {
+                    delay(60_000L)
+                    if (System.currentTimeMillis() >= stopAtMs) break
+                    app.repository.ensureRealtimeSubscribed()
+                }
+
+                deactivateAndStop()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                CrashLogger.recordNonFatal(this@LiveSyncService, "LiveSyncService.monitor", t)
+                deactivateAndStop()
             }
-
-            deactivateAndStop()
         }
 
         return START_NOT_STICKY
@@ -107,7 +137,11 @@ class LiveSyncService : Service() {
                 action = ACTION_START
                 putExtra(EXTRA_DURATION_HOURS, durationHours)
             }
-            ContextCompat.startForegroundService(context.applicationContext, intent)
+            runCatching {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            }.onFailure { err ->
+                CrashLogger.recordNonFatal(context, "LiveSyncService.start", err)
+            }
         }
 
         fun stop(context: Context) {

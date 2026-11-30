@@ -29,6 +29,7 @@ object SmartItemParser {
         "Dairy & Fridge" to listOf(
             "milk", "melk", "cheese", "kaas", "cheddar", "gouda", "mozzarella", "feta",
             "maaskaas", "smeerkaas", "cottage cheese", "butter", "botter", "butro",
+            "buttermilk", "karringmelk",
             "rama", "stork", "margarine", "yogurt", "yoghurt", "cream", "room",
             "suurroom", "egg", "eggs", "eiers", "custard", "vla", "ultramel",
             "maas", "amasi"
@@ -107,8 +108,11 @@ object SmartItemParser {
             "tomato paste", "bovril", "marmite", "black cat", "peanut butter",
             "weetbix", "pronutro", "oats", "muesli", "milo", "condensed milk",
             "kondensmelk", "rice", "rys", "pasta", "spaghetti", "macaroni",
-            "noodles", "flour", "meel", "koekmeel", "bakpoeier", "koeksoda",
-            "sugar", "suiker", "stroop", "salt", "sout", "pepper", "peper",
+            "noodles", "flour", "meel", "koekmeel", "self-raising", "bruismeel",
+            "bakpoeier", "koeksoda", "all bran", "pampoensaad", "pampoensaadjies",
+            "sonneblomsaad", "sugar", "suiker", "bruinsuiker", "versiersuiker",
+            "strooisuiker", "stroop", "salt", "sout", "pepper", "peper",
+            "vanielje", "vanilla", "kaneel",
             "swartpeper", "oil", "olie", "olive oil", "vinegar", "asyn", "sauce",
             "sous", "bisto", "gravy", "marinade", "mostert", "baked beans", "beans",
             "koo", "tin", "blikkie", "cereal", "honey", "jam", "konfyt",

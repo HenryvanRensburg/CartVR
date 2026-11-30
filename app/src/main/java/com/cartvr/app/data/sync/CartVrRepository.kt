@@ -9,6 +9,7 @@ import com.cartvr.app.data.calendar.GoogleCalendarApiException
 import com.cartvr.app.data.calendar.GoogleCalendarAuthManager
 import com.cartvr.app.data.calendar.GoogleCalendarSyncEngine
 import com.cartvr.app.data.calendar.GoogleSyncSummary
+import com.cartvr.app.data.diagnostics.CrashLogger
 import com.cartvr.app.data.local.dao.CartVrDao
 import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao
@@ -40,6 +41,7 @@ import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
 import com.cartvr.app.data.notifications.ItemChangeKind
+import com.cartvr.app.data.notifications.LiveSyncService
 import com.cartvr.app.data.notifications.NotificationBundler
 import com.cartvr.app.data.notifications.NotificationHelper
 import com.cartvr.app.data.notifications.PendingListChange
@@ -100,6 +102,7 @@ import io.github.jan.supabase.realtime.channel
 import io.github.jan.supabase.realtime.decodeRecord
 import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -202,7 +205,9 @@ class CartVrRepository(
     private val googleApiClient = GoogleCalendarApiClient()
     private val googleSyncEngine = GoogleCalendarSyncEngine(googleApiClient, organizerDao, householdDao, prefs)
     val photoManager: LogbookPhotoManager? = appContext?.let { LogbookPhotoManager(it) }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CrashLogger.coroutineExceptionHandler("CartVrRepository") { appContext }
+    )
     private val syncMutex = Mutex()
     private val googleSyncMutex = Mutex()
     private val random = SecureRandom()
@@ -275,11 +280,24 @@ class CartVrRepository(
                 } else if (supabase.auth.currentUserOrNull() != null) {
                     scope.launch {
                         syncAll()
-                        ensureRealtimeSubscribed()
+                        if (shouldKeepRealtimeOpen()) {
+                            ensureRealtimeSubscribed()
+                        }
                     }
                 }
             }
             .launchIn(scope)
+    }
+
+    private fun shouldKeepRealtimeOpen(): Boolean =
+        isAppInForeground || LiveSyncService.isRunning.value
+
+    private suspend fun closeRealtimeQuietly() {
+        val prevChannel = realtimeChannel
+        realtimeChannel = null
+        realtimeJob?.cancel()
+        realtimeJob = null
+        runCatching { prevChannel?.unsubscribe() }
     }
 
     fun setActiveOpenListId(listId: String?) {
@@ -288,6 +306,13 @@ class CartVrRepository(
 
     fun setAppForeground(inForeground: Boolean) {
         isAppInForeground = inForeground
+        if (inForeground) {
+            if (networkMonitor.refresh() && currentUserId() != null) {
+                scope.launch { ensureRealtimeSubscribed() }
+            }
+        } else if (!LiveSyncService.isRunning.value) {
+            scope.launch { closeRealtimeQuietly() }
+        }
     }
 
     private fun rescheduleRemindersAsync() {
@@ -379,7 +404,9 @@ class CartVrRepository(
             if (result.isSuccess) {
                 networkMonitor.markOnline()
                 _syncState.value = SyncState.SYNCED
-                scope.launch { ensureRealtimeSubscribed() }
+                if (shouldKeepRealtimeOpen()) {
+                    scope.launch { ensureRealtimeSubscribed() }
+                }
                 refreshWidgetsAsync()
             } else {
                 val err = result.exceptionOrNull()
@@ -977,16 +1004,26 @@ class CartVrRepository(
         rescheduleRemindersAsync()
     }
 
+    private fun CoroutineScope.collectRealtimeSafe(
+        tableName: String,
+        block: suspend () -> Unit
+    ) = launch {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(appContext, "Realtime:$tableName", t)
+        }
+    }
+
     suspend fun ensureRealtimeSubscribed(forceReconnect: Boolean = false) {
+        if (!shouldKeepRealtimeOpen() && !forceReconnect) return
         if (!networkMonitor.refresh() || currentUserId() == null) return
         if (realtimeChannel != null && !forceReconnect) return
 
         if (forceReconnect) {
-            runCatching {
-                realtimeJob?.cancel()
-                realtimeChannel?.unsubscribe()
-            }
-            realtimeChannel = null
+            closeRealtimeQuietly()
         }
 
         val subscribeResult = runCatching {
@@ -1062,70 +1099,70 @@ class CartVrRepository(
 
             realtimeJob?.cancel()
             realtimeJob = scope.launch {
-                launch {
+                collectRealtimeSafe("shopping_items") {
                     itemChanges.collect { action -> handleShoppingItemRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("shopping_lists") {
                     listChanges.collect { action -> handleListRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("list_members") {
                     memberChanges.collect { syncAll() }
                 }
-                launch {
+                collectRealtimeSafe("categories") {
                     categoryChanges.collect { action -> handleCategoryRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("regular_items") {
                     regularChanges.collect { action -> handleRegularRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("task_lists") {
                     taskListChanges.collect { action -> handleTaskListRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("tasks") {
                     taskChanges.collect { action -> handleTaskRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("task_subtasks") {
                     subtaskChanges.collect { action -> handleSubtaskRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("calendar_events") {
                     eventChanges.collect { action -> handleCalendarEventRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("product_barcodes") {
                     productBarcodeChanges.collect { action -> handleProductBarcodeRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("loyalty_cards") {
                     loyaltyCardChanges.collect { action -> handleLoyaltyCardRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("households") {
                     householdChanges.collect { action -> handleHouseholdRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("item_price_memory") {
                     priceMemoryChanges.collect { action -> handlePriceMemoryRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("grocery_trips") {
                     groceryTripChanges.collect { action -> handleGroceryTripRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("pantry_items") {
                     pantryItemChanges.collect { action -> handlePantryItemRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("recipes") {
                     recipeChanges.collect { action -> handleRecipeRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("recipe_ingredients") {
                     recipeIngredientChanges.collect { action -> handleRecipeIngredientRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("meal_plan_entries") {
                     mealPlanChanges.collect { action -> handleMealPlanRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("reusable_checklists") {
                     checklistChanges.collect { action -> handleChecklistRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("reusable_checklist_items") {
                     checklistItemChanges.collect { action -> handleChecklistItemRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("logbook_entries") {
                     logbookChanges.collect { action -> handleLogbookRealtime(action) }
                 }
-                launch {
+                collectRealtimeSafe("pinboard_notes") {
                     pinboardChanges.collect { action -> handlePinboardRealtime(action) }
                 }
             }
@@ -1134,7 +1171,13 @@ class CartVrRepository(
         }
 
         if (subscribeResult.isFailure) {
+            subscribeResult.exceptionOrNull()?.let { err ->
+                if (err !is CancellationException) {
+                    CrashLogger.recordNonFatal(appContext, "Realtime.subscribe", err)
+                }
+            }
             realtimeJob?.cancel()
+            realtimeJob = null
             realtimeChannel = null
         }
     }
@@ -4300,6 +4343,8 @@ class CartVrRepository(
                     }
                 }
             } catch (err: Throwable) {
+                if (err is CancellationException) throw err
+                CrashLogger.recordNonFatal(ctx, "GoogleCalendarSync", err)
                 prefs.setGoogleCalendarLastError(err.localizedMessage ?: "Google Calendar sync failed")
                 Result.failure(err)
             }
@@ -4309,6 +4354,9 @@ class CartVrRepository(
     suspend fun syncGoogleCalendarsSilent(): Result<GoogleSyncSummary> {
         val ctx = appContext ?: return Result.success(GoogleSyncSummary())
         if (prefs.userRole.first() == "kid") return Result.success(GoogleSyncSummary())
+        if (prefs.googleCalendarAccountEmail.first().isNullOrBlank() || prefs.googleCalendarNeedsReauth.first()) {
+            return Result.success(GoogleSyncSummary())
+        }
         if (!networkMonitor.refresh()) return Result.success(GoogleSyncSummary())
         if (currentUserId() == null) return Result.success(GoogleSyncSummary())
         if (householdDao.getCalendarSyncConfigsSnapshot().none { it.isEnabled }) {

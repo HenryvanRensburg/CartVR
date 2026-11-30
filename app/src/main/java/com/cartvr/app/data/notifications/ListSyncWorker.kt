@@ -9,6 +9,8 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.cartvr.app.CartVRApplication
+import com.cartvr.app.data.diagnostics.CrashLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -20,21 +22,23 @@ class ListSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? CartVRApplication ?: return Result.success()
-        val notifEnabled = app.preferences.notificationsEnabled.first()
-        val hasGoogleCalendars = app.repository.hasEnabledGoogleCalendars()
-        if (!notifEnabled && !hasGoogleCalendars) return Result.success()
-
-        if (LiveSyncService.isRunning.value) {
-            app.repository.ensureRealtimeSubscribed()
-            if (hasGoogleCalendars) {
-                runCatching { app.repository.syncGoogleCalendarsSilent() }
-            }
-            return Result.success()
-        }
-
         return try {
+            val notifEnabled = app.preferences.notificationsEnabled.first()
+            val hasGoogleCalendars = app.repository.hasEnabledGoogleCalendars()
+            if (!notifEnabled && !hasGoogleCalendars) return Result.success()
+
+            if (LiveSyncService.isRunning.value) {
+                app.repository.ensureRealtimeSubscribed()
+                if (hasGoogleCalendars) {
+                    app.repository.syncGoogleCalendarsSilent()
+                        .onFailure { CrashLogger.recordNonFatal(applicationContext, "ListSyncWorker.Google", it) }
+                }
+                return Result.success()
+            }
+
             if (hasGoogleCalendars) {
-                runCatching { app.repository.syncGoogleCalendarsSilent() }
+                app.repository.syncGoogleCalendarsSilent()
+                    .onFailure { CrashLogger.recordNonFatal(applicationContext, "ListSyncWorker.Google", it) }
             }
             if (notifEnabled) {
                 app.repository.pollAndNotifyBackgroundChanges()
@@ -48,9 +52,12 @@ class ListSyncWorker(
             }
             com.cartvr.app.widget.WidgetUpdater.refreshAllNow(applicationContext)
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: IOException) {
             if (runAttemptCount < 2) Result.retry() else Result.success()
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(applicationContext, "ListSyncWorker", t)
             Result.success()
         }
     }

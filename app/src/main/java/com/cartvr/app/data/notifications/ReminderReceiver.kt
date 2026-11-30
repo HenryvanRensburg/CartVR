@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.cartvr.app.CartVRApplication
+import com.cartvr.app.data.diagnostics.CrashLogger
 import com.cartvr.app.domain.CalendarRecurrence
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -113,8 +115,12 @@ class ReminderReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                CrashLogger.recordNonFatal(context, "ReminderReceiver:$type", t)
             } finally {
-                pendingResult.finish()
+                runCatching { pendingResult.finish() }
             }
         }
     }

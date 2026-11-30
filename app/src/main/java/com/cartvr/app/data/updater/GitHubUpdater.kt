@@ -49,14 +49,18 @@ data class UpdateInfo(
 
 class GitHubUpdater(private val context: Context) {
 
-    private val httpClient = HttpClient(OkHttp) {
-        install(ContentNegotiation) {
-            json(Json { ignoreUnknownKeys = true })
+    private val httpClient: HttpClient by lazy {
+        HttpClient(OkHttp) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true })
+            }
         }
     }
 
-    private val noRedirectClient = HttpClient(OkHttp) {
-        followRedirects = false
+    private val noRedirectClient: HttpClient by lazy {
+        HttpClient(OkHttp) {
+            followRedirects = false
+        }
     }
 
     suspend fun checkForUpdate(): Result<UpdateInfo?> = withContext(Dispatchers.IO) {

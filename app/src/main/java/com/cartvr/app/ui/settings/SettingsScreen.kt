@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -132,7 +133,8 @@ fun SettingsScreen(
     googleCalendarAccountEmail: String? = null,
     enabledGoogleCalendarCount: Int = 0,
     googleCalendarNeedsReauth: Boolean = false,
-    onOpenCalendarSync: () -> Unit = {}
+    onOpenCalendarSync: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1014,6 +1016,15 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
                             Text("  Check for Updates")
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = onOpenDiagnostics,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = null)
+                        Text("  Diagnostics & Crash Log")
                     }
                 }
             }

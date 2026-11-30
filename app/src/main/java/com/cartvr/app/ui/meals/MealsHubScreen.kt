@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
@@ -88,6 +89,7 @@ fun MealsHubScreen(
     mealPlanEntries: List<MealPlanEntryEntity>,
     onOpenRecipe: (RecipeEntity) -> Unit,
     onCreateRecipe: () -> Unit,
+    onImportRecipe: () -> Unit = {},
     onPlanRecipe: (RecipeEntity) -> Unit,
     onAddMealSlot: (LocalDate, MealSlot) -> Unit,
     onEditMealSlot: (MealPlanEntryEntity) -> Unit,
@@ -277,6 +279,16 @@ fun MealsHubScreen(
                         modifier = Modifier.weight(1f)
                     )
 
+                    FilledTonalButton(
+                        onClick = onImportRecipe,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Import", maxLines = 1)
+                    }
+
                     Button(
                         onClick = onCreateRecipe,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
@@ -343,10 +355,17 @@ fun MealsHubScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 if (recipes.isEmpty()) {
-                                    Button(onClick = onCreateRecipe) {
-                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text("Add First Recipe")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = onImportRecipe) {
+                                            Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Import Text")
+                                        }
+                                        Button(onClick = onCreateRecipe) {
+                                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Add Recipe")
+                                        }
                                     }
                                 }
                             }

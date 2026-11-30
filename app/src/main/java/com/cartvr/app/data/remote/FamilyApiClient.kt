@@ -31,9 +31,11 @@ class FamilyApiClient {
         encodeDefaults = true
     }
 
-    private val httpClient = HttpClient(OkHttp) {
-        install(ContentNegotiation) {
-            json(json)
+    private val httpClient: HttpClient by lazy {
+        HttpClient(OkHttp) {
+            install(ContentNegotiation) {
+                json(json)
+            }
         }
     }
 

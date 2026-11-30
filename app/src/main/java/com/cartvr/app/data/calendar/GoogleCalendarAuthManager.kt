@@ -10,6 +10,7 @@ import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -51,6 +52,8 @@ class GoogleCalendarAuthManager {
                     GoogleAuthOutcome.Failed("Google did not return an access token. Please try connecting again.")
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (err: Throwable) {
             GoogleAuthOutcome.Failed(formatAuthError(err))
         }
@@ -60,13 +63,16 @@ class GoogleCalendarAuthManager {
         if (data == null) {
             return Result.failure(IllegalStateException("Google Calendar sign-in was cancelled."))
         }
-        return runCatching {
+        return try {
             val result = Identity.getAuthorizationClient(context)
                 .getAuthorizationResultFromIntent(data)
-            result.accessToken?.takeIf { it.isNotBlank() }
-                ?: error("Google did not return Calendar access permission.")
-        }.recoverCatching { err ->
-            throw IllegalStateException(formatAuthError(err), err)
+            val token = result.accessToken?.takeIf { it.isNotBlank() }
+                ?: return Result.failure(IllegalStateException("Google did not return Calendar access permission."))
+            Result.success(token)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
+            Result.failure(IllegalStateException(formatAuthError(err), err))
         }
     }
 

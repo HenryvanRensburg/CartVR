@@ -20,7 +20,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -44,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,9 +55,12 @@ import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.domain.MealPlannerEngine
+import com.cartvr.app.domain.ParsedRecipeDraft
 import com.cartvr.app.domain.RECIPE_CATEGORIES
 import com.cartvr.app.domain.RecipeIngredientDraft
+import com.cartvr.app.domain.RecipeTextParser
 import com.cartvr.app.domain.SmartItemParser
+import com.cartvr.app.ui.capture.readClipboardText
 
 private val quickIngredientUnits = listOf("g", "kg", "ml", "L", "cups", "tbsp", "tsp", "tins", "packs")
 private val leadingNumUnitRegex = Regex("""^(\d+(?:[.,]\d+)?)\s*([a-zA-Z]*)$""")
@@ -65,6 +71,7 @@ fun RecipeEditorSheet(
     initialRecipe: RecipeEntity?,
     initialIngredients: List<RecipeIngredientEntity>,
     categories: List<CategoryEntity>,
+    prefilledDraft: ParsedRecipeDraft? = null,
     onDismiss: () -> Unit,
     onSave: (
         title: String,
@@ -79,47 +86,82 @@ fun RecipeEditorSheet(
         ingredients: List<RecipeIngredientDraft>
     ) -> Unit
 ) {
+    val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var title by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.title.orEmpty()) }
-    var category by remember(initialRecipe?.id) {
-        mutableStateOf(initialRecipe?.category?.takeIf { it.isNotBlank() } ?: RECIPE_CATEGORIES.first())
+    var title by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf(initialRecipe?.title ?: prefilledDraft?.title.orEmpty())
     }
-    var servingsText by remember(initialRecipe?.id) {
-        mutableStateOf((initialRecipe?.servings ?: 4).toString())
+    var category by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf(
+            initialRecipe?.category?.takeIf { it.isNotBlank() }
+                ?: prefilledDraft?.category?.takeIf { it.isNotBlank() }
+                ?: RECIPE_CATEGORIES.first()
+        )
     }
-    var prepText by remember(initialRecipe?.id) {
-        mutableStateOf((initialRecipe?.prepMinutes ?: 15).toString())
+    var servingsText by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf((initialRecipe?.servings ?: prefilledDraft?.servings ?: 4).toString())
     }
-    var cookText by remember(initialRecipe?.id) {
-        mutableStateOf((initialRecipe?.cookMinutes ?: 30).toString())
+    var prepText by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf((initialRecipe?.prepMinutes ?: prefilledDraft?.prepMinutes ?: 15).toString())
     }
-    var notesText by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.notes.orEmpty()) }
-    var isShared by remember(initialRecipe?.id) { mutableStateOf(initialRecipe?.isShared ?: true) }
+    var cookText by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf((initialRecipe?.cookMinutes ?: prefilledDraft?.cookMinutes ?: 30).toString())
+    }
+    var notesText by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf(initialRecipe?.notes ?: prefilledDraft?.notes.orEmpty())
+    }
+    var isShared by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf(initialRecipe?.isShared ?: true)
+    }
 
-    val ingredientsList = remember(initialRecipe?.id) {
+    val ingredientsList = remember(initialRecipe?.id, prefilledDraft) {
         mutableStateListOf<RecipeIngredientDraft>().apply {
-            initialIngredients.sortedBy { it.sortOrder }.forEach { ing ->
-                add(
-                    RecipeIngredientDraft(
-                        id = ing.id,
-                        name = ing.name,
-                        quantity = ing.quantity,
-                        unit = ing.unit,
-                        quantityText = ing.quantityText,
-                        categoryName = ing.categoryName
+            if (initialRecipe != null) {
+                initialIngredients.sortedBy { it.sortOrder }.forEach { ing ->
+                    add(
+                        RecipeIngredientDraft(
+                            id = ing.id,
+                            name = ing.name,
+                            quantity = ing.quantity,
+                            unit = ing.unit,
+                            quantityText = ing.quantityText,
+                            categoryName = ing.categoryName
+                        )
                     )
-                )
+                }
+            } else if (prefilledDraft != null) {
+                addAll(prefilledDraft.ingredients)
             }
         }
     }
 
-    val stepsList = remember(initialRecipe?.id) {
+    val stepsList = remember(initialRecipe?.id, prefilledDraft) {
         mutableStateListOf<String>().apply {
             if (initialRecipe != null) {
                 addAll(MealPlannerEngine.decodeStepsJson(initialRecipe.stepsJson))
+            } else if (prefilledDraft != null) {
+                addAll(prefilledDraft.steps)
             }
         }
+    }
+
+    var showInlineTextImport by remember { mutableStateOf(false) }
+    var inlineImportText by remember { mutableStateOf("") }
+
+    fun applyParsedDraft(draft: ParsedRecipeDraft) {
+        if (draft.title.isNotBlank()) title = draft.title
+        category = draft.category
+        servingsText = draft.servings.toString()
+        prepText = draft.prepMinutes.toString()
+        cookText = draft.cookMinutes.toString()
+        notesText = draft.notes.orEmpty()
+        ingredientsList.clear()
+        ingredientsList.addAll(draft.ingredients)
+        stepsList.clear()
+        stepsList.addAll(draft.steps)
+        showInlineTextImport = false
+        inlineImportText = ""
     }
 
     // Inline ingredient composer state
@@ -201,11 +243,82 @@ fun RecipeEditorSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = if (initialRecipe == null) "New Family Recipe" else "Edit Recipe",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (initialRecipe == null) "New Family Recipe" else "Edit Recipe",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                if (initialRecipe == null) {
+                    FilledTonalButton(
+                        onClick = { showInlineTextImport = !showInlineTextImport },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (showInlineTextImport) "Hide Import" else "Import Text", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            if (showInlineTextImport && initialRecipe == null) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Paste recipe text (Afrikaans or English)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    readClipboardText(context)?.let { inlineImportText = it }
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Paste", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        OutlinedTextField(
+                            value = inlineImportText,
+                            onValueChange = { inlineImportText = it },
+                            placeholder = { Text("Paste WhatsApp or web recipe here...") },
+                            minLines = 3,
+                            maxLines = 7,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Button(
+                            onClick = {
+                                val parsed = RecipeTextParser.parse(inlineImportText, categories)
+                                applyParsedDraft(parsed)
+                            },
+                            enabled = inlineImportText.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Fill Form from Text")
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = title,

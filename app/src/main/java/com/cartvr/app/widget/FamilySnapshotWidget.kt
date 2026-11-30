@@ -44,11 +44,13 @@ import androidx.glance.unit.ColorProvider
 import com.cartvr.app.CartVRApplication
 import com.cartvr.app.MainActivity
 import com.cartvr.app.R
+import com.cartvr.app.data.diagnostics.CrashLogger
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.notifications.NotificationHelper
 import com.cartvr.app.domain.CalendarRecurrence
 import com.cartvr.app.ui.calendar.CalendarVisuals
 import com.cartvr.app.ui.tasks.TaskVisuals
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -82,75 +84,85 @@ class FamilySnapshotWidget : GlanceAppWidget() {
     private val headerDateFormatter = DateTimeFormatter.ofPattern("EEE, d MMM", Locale.getDefault())
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val app = context.applicationContext as CartVRApplication
-        val cachedUserId = app.preferences.userId.first() ?: app.repository.currentUserId()
-        val isKidAccount = app.preferences.isKid.first()
         val today = LocalDate.now()
         val todayIso = today.toString()
+        var cachedUserId: String? = null
+        var isKidAccount = false
+        var rows: List<SnapshotWidgetRow> = emptyList()
 
-        val rows: List<SnapshotWidgetRow> = if (cachedUserId.isNullOrBlank()) {
-            emptyList()
-        } else {
-            val organizerDao = app.database.organizerDao()
-            val profiles = organizerDao.getHouseholdProfilesSnapshot()
-            val tasks = organizerDao.getActiveTasksSnapshot()
-                .filter { task ->
-                    val canSee = if (isKidAccount) {
-                        task.assignedTo == cachedUserId
-                    } else {
-                        task.isShared || task.ownerId == cachedUserId
-                    }
-                    canSee &&
-                        task.status != "done" &&
-                        !task.dueDate.isNullOrBlank() &&
-                        task.dueDate <= todayIso
-                }
-                .sortedWith(compareBy<TaskEntity> { it.dueDate ?: "9999-12-31" }.thenBy { it.dueTime ?: "99:99" })
-                .take(6)
+        try {
+            val app = context.applicationContext as? CartVRApplication
+            if (app != null) {
+                cachedUserId = app.preferences.userId.first() ?: app.repository.currentUserId()
+                isKidAccount = app.preferences.isKid.first()
 
-            val visibleEvents = organizerDao.getActiveCalendarEventsSnapshot()
-                .filter { event -> event.isShared || event.ownerId == cachedUserId }
-            val todayOccurrences = CalendarRecurrence.expandEventsInRange(
-                events = visibleEvents,
-                rangeStart = today,
-                rangeEnd = today
-            ).take(4)
+                if (!cachedUserId.isNullOrBlank()) {
+                    val organizerDao = app.database.organizerDao()
+                    val profiles = organizerDao.getHouseholdProfilesSnapshot()
+                    val tasks = organizerDao.getActiveTasksSnapshot()
+                        .filter { task ->
+                            val canSee = if (isKidAccount) {
+                                task.assignedTo == cachedUserId
+                            } else {
+                                task.isShared || task.ownerId == cachedUserId
+                            }
+                            canSee &&
+                                task.status != "done" &&
+                                !task.dueDate.isNullOrBlank() &&
+                                task.dueDate <= todayIso
+                        }
+                        .sortedWith(compareBy<TaskEntity> { it.dueDate ?: "9999-12-31" }.thenBy { it.dueTime ?: "99:99" })
+                        .take(6)
 
-            buildList {
-                if (tasks.isNotEmpty()) {
-                    add(
-                        SnapshotWidgetRow.SectionHeader(
-                            "hdr_tasks",
-                            if (isKidAccount) "My Chores" else "Today & Overdue"
-                        )
-                    )
-                    tasks.forEach { task ->
-                        val duePair = TaskVisuals.formatDueLabel(task.dueDate, task.dueTime, isDone = false)
-                        add(
-                            SnapshotWidgetRow.TaskRow(
-                                task = task,
-                                dueLabel = duePair?.first,
-                                isOverdue = duePair?.second == true
+                    val visibleEvents = organizerDao.getActiveCalendarEventsSnapshot()
+                        .filter { event -> event.isShared || event.ownerId == cachedUserId }
+                    val todayOccurrences = CalendarRecurrence.expandEventsInRange(
+                        events = visibleEvents,
+                        rangeStart = today,
+                        rangeEnd = today
+                    ).take(4)
+
+                    rows = buildList {
+                        if (tasks.isNotEmpty()) {
+                            add(
+                                SnapshotWidgetRow.SectionHeader(
+                                    "hdr_tasks",
+                                    if (isKidAccount) "My Chores" else "Today & Overdue"
+                                )
                             )
-                        )
-                    }
-                }
-                if (todayOccurrences.isNotEmpty()) {
-                    add(SnapshotWidgetRow.SectionHeader("hdr_events", "Today's Events"))
-                    todayOccurrences.forEachIndexed { idx, occ ->
-                        add(
-                            SnapshotWidgetRow.EventRow(
-                                id = "${occ.event.id}_$idx",
-                                eventId = occ.event.id,
-                                title = occ.event.title,
-                                timeLabel = CalendarVisuals.formatEventTimeRange(occ),
-                                accentColor = CalendarVisuals.resolveEventColor(occ.event, profiles),
-                                dateIso = occ.occurrenceDate.toString()
-                            )
-                        )
+                            tasks.forEach { task ->
+                                val duePair = TaskVisuals.formatDueLabel(task.dueDate, task.dueTime, isDone = false)
+                                add(
+                                    SnapshotWidgetRow.TaskRow(
+                                        task = task,
+                                        dueLabel = duePair?.first,
+                                        isOverdue = duePair?.second == true
+                                    )
+                                )
+                            }
+                        }
+                        if (todayOccurrences.isNotEmpty()) {
+                            add(SnapshotWidgetRow.SectionHeader("hdr_events", "Today's Events"))
+                            todayOccurrences.forEachIndexed { idx, occ ->
+                                add(
+                                    SnapshotWidgetRow.EventRow(
+                                        id = "${occ.event.id}_$idx",
+                                        eventId = occ.event.id,
+                                        title = occ.event.title,
+                                        timeLabel = CalendarVisuals.formatEventTimeRange(occ),
+                                        accentColor = CalendarVisuals.resolveEventColor(occ.event, profiles),
+                                        dateIso = occ.occurrenceDate.toString()
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(context, "FamilySnapshotWidget.provideGlance", t)
         }
 
         provideContent {
@@ -410,18 +422,24 @@ class ToggleTaskWidgetAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
-        val taskId = parameters[KEY_TASK_ID] ?: return
-        val app = context.applicationContext as? CartVRApplication ?: return
-        val cachedUid = app.preferences.userId.first() ?: app.repository.currentUserId()
-        val task = app.database.organizerDao().getTaskById(taskId) ?: return
-        if (!task.isShared && cachedUid != null && task.ownerId != cachedUid) return
+        try {
+            val taskId = parameters[KEY_TASK_ID] ?: return
+            val app = context.applicationContext as? CartVRApplication ?: return
+            val cachedUid = app.preferences.userId.first() ?: app.repository.currentUserId()
+            val task = app.database.organizerDao().getTaskById(taskId) ?: return
+            if (!task.isShared && cachedUid != null && task.ownerId != cachedUid) return
 
-        val nextStatus = if (task.status == "done") "todo" else "done"
-        app.repository.setTaskStatus(task, nextStatus)
-        WidgetUpdater.refreshAllNow(context)
-        val synced = runCatching { app.repository.syncAll() }.isSuccess
-        if (!synced) {
-            WidgetSyncWorker.enqueue(context)
+            val nextStatus = if (task.status == "done") "todo" else "done"
+            app.repository.setTaskStatus(task, nextStatus)
+            WidgetUpdater.refreshAllNow(context)
+            val synced = runCatching { app.repository.syncAll() }.isSuccess
+            if (!synced) {
+                WidgetSyncWorker.enqueue(context)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(context, "ToggleTaskWidgetAction", t)
         }
     }
 }

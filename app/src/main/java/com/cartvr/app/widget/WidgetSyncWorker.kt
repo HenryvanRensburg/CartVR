@@ -9,6 +9,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.cartvr.app.CartVRApplication
+import com.cartvr.app.data.diagnostics.CrashLogger
+import kotlinx.coroutines.CancellationException
 
 /**
  * Ensures widget checkbox ticks made offline are pushed to Supabase as soon as connectivity returns.
@@ -20,11 +22,16 @@ class WidgetSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? CartVRApplication ?: return Result.success()
-        runCatching {
+        return try {
             app.repository.syncAll()
+            WidgetUpdater.refreshAllNow(applicationContext)
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(applicationContext, "WidgetSyncWorker", t)
+            Result.success()
         }
-        WidgetUpdater.refreshAllNow(applicationContext)
-        return Result.success()
     }
 
     companion object {

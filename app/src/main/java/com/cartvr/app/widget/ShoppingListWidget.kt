@@ -46,9 +46,11 @@ import androidx.glance.text.TextStyle
 import com.cartvr.app.CartVRApplication
 import com.cartvr.app.MainActivity
 import com.cartvr.app.R
+import com.cartvr.app.data.diagnostics.CrashLogger
 import com.cartvr.app.data.local.entity.ShoppingItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.notifications.NotificationHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
 class ShoppingListWidgetReceiver : GlanceAppWidgetReceiver() {
@@ -66,48 +68,61 @@ class ShoppingListWidget : GlanceAppWidget() {
     }
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val app = context.applicationContext as CartVRApplication
-        val cachedUserId = app.preferences.userId.first() ?: app.repository.currentUserId()
-        val isKidAccount = app.preferences.isKid.first()
-        val dao = app.database.cartVrDao()
-        val prefs = runCatching {
-            getAppWidgetState<Preferences>(context, PreferencesGlanceStateDefinition, id)
-        }.getOrNull()
-        val configuredListId = prefs?.get(PREF_LIST_ID)
+        var cachedUserId: String? = null
+        var isKidAccount = false
+        var selectedList: ShoppingListEntity? = null
+        var uncheckedItems: List<ShoppingItemEntity> = emptyList()
 
-        val visibleLists = if (cachedUserId.isNullOrBlank()) {
-            emptyList()
-        } else {
-            val allLists = dao.getActiveListsSnapshot()
-            if (isKidAccount) {
-                val memberListIds = dao.observeAllListMembers().first()
-                    .filter { it.userId == cachedUserId }
-                    .map { it.listId }
-                    .toSet()
-                allLists.filter { list ->
-                    list.ownerId == cachedUserId || (list.isShared && list.id in memberListIds)
+        try {
+            val app = context.applicationContext as? CartVRApplication
+            if (app != null) {
+                cachedUserId = app.preferences.userId.first() ?: app.repository.currentUserId()
+                isKidAccount = app.preferences.isKid.first()
+                val dao = app.database.cartVrDao()
+                val prefs = runCatching {
+                    getAppWidgetState<Preferences>(context, PreferencesGlanceStateDefinition, id)
+                }.getOrNull()
+                val configuredListId = prefs?.get(PREF_LIST_ID)
+
+                val visibleLists = if (cachedUserId.isNullOrBlank()) {
+                    emptyList()
+                } else {
+                    val allLists = dao.getActiveListsSnapshot()
+                    if (isKidAccount) {
+                        val memberListIds = dao.observeAllListMembers().first()
+                            .filter { it.userId == cachedUserId }
+                            .map { it.listId }
+                            .toSet()
+                        allLists.filter { list ->
+                            list.ownerId == cachedUserId || (list.isShared && list.id in memberListIds)
+                        }
+                    } else {
+                        allLists.filter { list ->
+                            list.isShared || list.ownerId == cachedUserId
+                        }
+                    }
                 }
-            } else {
-                allLists.filter { list ->
-                    list.isShared || list.ownerId == cachedUserId
+
+                selectedList = if (visibleLists.isEmpty()) {
+                    null
+                } else {
+                    visibleLists.firstOrNull { it.id == configuredListId }
+                        ?: visibleLists.firstOrNull { it.isShared }
+                        ?: visibleLists.firstOrNull()
+                }
+
+                uncheckedItems = if (selectedList != null) {
+                    dao.getActiveShoppingItemsForList(selectedList.id)
+                        .filter { !it.isChecked }
+                        .sortedBy { it.name.lowercase() }
+                } else {
+                    emptyList()
                 }
             }
-        }
-
-        val selectedList: ShoppingListEntity? = if (visibleLists.isEmpty()) {
-            null
-        } else {
-            visibleLists.firstOrNull { it.id == configuredListId }
-                ?: visibleLists.firstOrNull { it.isShared }
-                ?: visibleLists.firstOrNull()
-        }
-
-        val uncheckedItems: List<ShoppingItemEntity> = if (selectedList != null) {
-            dao.getActiveShoppingItemsForList(selectedList.id)
-                .filter { !it.isChecked }
-                .sortedBy { it.name.lowercase() }
-        } else {
-            emptyList()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(context, "ShoppingListWidget.provideGlance", t)
         }
 
         provideContent {
@@ -323,14 +338,20 @@ class ToggleShoppingItemWidgetAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
-        val itemId = parameters[KEY_SHOPPING_ITEM_ID] ?: return
-        val app = context.applicationContext as? CartVRApplication ?: return
-        val item = app.database.cartVrDao().getShoppingItemById(itemId) ?: return
-        app.repository.toggleItemChecked(item)
-        WidgetUpdater.refreshAllNow(context)
-        val synced = runCatching { app.repository.syncAll() }.isSuccess
-        if (!synced) {
-            WidgetSyncWorker.enqueue(context)
+        try {
+            val itemId = parameters[KEY_SHOPPING_ITEM_ID] ?: return
+            val app = context.applicationContext as? CartVRApplication ?: return
+            val item = app.database.cartVrDao().getShoppingItemById(itemId) ?: return
+            app.repository.toggleItemChecked(item)
+            WidgetUpdater.refreshAllNow(context)
+            val synced = runCatching { app.repository.syncAll() }.isSuccess
+            if (!synced) {
+                WidgetSyncWorker.enqueue(context)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(context, "ToggleShoppingItemWidgetAction", t)
         }
     }
 }

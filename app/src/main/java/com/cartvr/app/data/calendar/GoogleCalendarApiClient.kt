@@ -95,16 +95,18 @@ class GoogleCalendarApiClient {
         explicitNulls = false
     }
 
-    private val httpClient = HttpClient(OkHttp) {
-        engine {
-            config {
-                connectTimeout(20, TimeUnit.SECONDS)
-                readTimeout(25, TimeUnit.SECONDS)
-                writeTimeout(25, TimeUnit.SECONDS)
+    private val httpClient: HttpClient by lazy {
+        HttpClient(OkHttp) {
+            engine {
+                config {
+                    connectTimeout(20, TimeUnit.SECONDS)
+                    readTimeout(25, TimeUnit.SECONDS)
+                    writeTimeout(25, TimeUnit.SECONDS)
+                }
             }
-        }
-        install(ContentNegotiation) {
-            json(json)
+            install(ContentNegotiation) {
+                json(json)
+            }
         }
     }
 

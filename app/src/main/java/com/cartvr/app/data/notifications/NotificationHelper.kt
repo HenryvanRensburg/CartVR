@@ -20,6 +20,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.cartvr.app.MainActivity
 import com.cartvr.app.R
+import com.cartvr.app.data.diagnostics.CrashLogger
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -213,7 +214,7 @@ object NotificationHelper {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
         }
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        notifySafe(context, notificationId, builder.build())
     }
 
     fun postDailySummaryNotification(
@@ -255,7 +256,7 @@ object NotificationHelper {
             builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
         }
 
-        NotificationManagerCompat.from(context).notify(DAILY_SUMMARY_NOTIFICATION_ID, builder.build())
+        notifySafe(context, DAILY_SUMMARY_NOTIFICATION_ID, builder.build())
     }
 
     fun postTaskReminderNotification(
@@ -291,7 +292,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        notifySafe(context, notificationId, builder.build())
     }
 
     fun postEventReminderNotification(
@@ -329,7 +330,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        notifySafe(context, notificationId, builder.build())
     }
 
     fun postFamilyUpdateNotification(
@@ -370,7 +371,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(contentIntent)
 
-        NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        notifySafe(context, notificationId, builder.build())
     }
 
     fun buildLiveSyncNotification(context: Context, stopAtMs: Long): Notification {
@@ -452,6 +453,15 @@ object NotificationHelper {
             context.startActivity(channelIntent)
         }.onFailure {
             runCatching { context.startActivity(fallbackIntent) }
+        }
+    }
+
+    private fun notifySafe(context: Context, id: Int, notification: Notification) {
+        if (!hasNotificationPermission(context)) return
+        runCatching {
+            NotificationManagerCompat.from(context).notify(id, notification)
+        }.onFailure { err ->
+            CrashLogger.recordNonFatal(context, "NotificationHelper.notify", err)
         }
     }
 }

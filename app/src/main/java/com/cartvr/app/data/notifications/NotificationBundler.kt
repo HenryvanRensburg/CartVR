@@ -1,7 +1,9 @@
 package com.cartvr.app.data.notifications
 
 import android.content.Context
+import com.cartvr.app.data.diagnostics.CrashLogger
 import com.cartvr.app.data.preferences.AppPreferences
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,7 +35,9 @@ class NotificationBundler(
     private val context: Context,
     private val prefs: AppPreferences
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default + CrashLogger.coroutineExceptionHandler("NotificationBundler") { context }
+    )
     private val mutex = Mutex()
 
     private val pendingByList = mutableMapOf<String, LinkedHashMap<String, PendingListChange>>()
@@ -87,13 +91,19 @@ class NotificationBundler(
     }
 
     private suspend fun flushList(listId: String) {
-        val batch = mutex.withLock {
-            debounceJobs.remove(listId)
-            pendingByList.remove(listId)?.values?.toList().orEmpty()
+        try {
+            val batch = mutex.withLock {
+                debounceJobs.remove(listId)
+                pendingByList.remove(listId)?.values?.toList().orEmpty()
+            }
+            if (batch.isEmpty()) return
+            val maxTimestamp = postForList(listId, batch)
+            advanceLastNotifiedAt(maxTimestamp)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            CrashLogger.recordNonFatal(context, "NotificationBundler.flushList", t)
         }
-        if (batch.isEmpty()) return
-        val maxTimestamp = postForList(listId, batch)
-        advanceLastNotifiedAt(maxTimestamp)
     }
 
     private fun postForList(listId: String, changes: List<PendingListChange>): String? {

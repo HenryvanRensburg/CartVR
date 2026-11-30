@@ -4,10 +4,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -18,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.AlertDialog
@@ -25,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -53,13 +58,18 @@ import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
+import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedItemInput
+import com.cartvr.app.domain.ParsedRecipeDraft
+import com.cartvr.app.domain.RECIPE_CATEGORIES
+import com.cartvr.app.domain.RecipeTextParser
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.TextImportParser
 
 private enum class ImportDestination(val label: String) {
-    SHOPPING("Shopping List"),
-    TASKS("Tasks")
+    SHOPPING("Shopping"),
+    TASKS("Tasks"),
+    RECIPE("Recipe")
 }
 
 private data class EditableImportRow(
@@ -81,16 +91,33 @@ fun ShareImportSheet(
     tasks: List<TaskEntity>,
     onDismiss: () -> Unit,
     onImportToShoppingList: (listId: String, items: List<ParsedItemInput>) -> Unit,
-    onImportToTasks: (taskListId: String, parentTaskId: String?, titles: List<String>) -> Unit
+    onImportToTasks: (taskListId: String, parentTaskId: String?, titles: List<String>) -> Unit,
+    onSaveImportedRecipe: (ParsedRecipeDraft) -> Unit = {},
+    onReviewRecipeInEditor: (ParsedRecipeDraft) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val categoryNameById = remember(categories) { categories.associate { it.id to it.name } }
 
-    var destination by remember(sharedText) {
+    val looksLikeRecipe = remember(sharedText) {
+        RecipeTextParser.looksLikeRecipe(sharedText)
+    }
+
+    var destination by remember(sharedText, initialShoppingListId) {
         mutableStateOf(
-            if (shoppingLists.isNotEmpty()) ImportDestination.SHOPPING else ImportDestination.TASKS
+            when {
+                initialShoppingListId != null -> ImportDestination.SHOPPING
+                looksLikeRecipe -> ImportDestination.RECIPE
+                shoppingLists.isNotEmpty() -> ImportDestination.SHOPPING
+                else -> ImportDestination.TASKS
+            }
         )
     }
+
+    val parsedRecipeBase = remember(sharedText, categories, history) {
+        RecipeTextParser.parse(sharedText, categories, history)
+    }
+    var recipeTitle by remember(sharedText) { mutableStateOf(parsedRecipeBase.title) }
+    var recipeCategory by remember(sharedText) { mutableStateOf(parsedRecipeBase.category) }
 
     val rows = remember(sharedText) {
         mutableStateListOf<EditableImportRow>().apply {
@@ -160,20 +187,151 @@ fun ShareImportSheet(
                         ),
                         icon = {
                             Icon(
-                                imageVector = if (mode == ImportDestination.SHOPPING) {
-                                    Icons.Rounded.ShoppingCart
-                                } else {
-                                    Icons.Rounded.TaskAlt
+                                imageVector = when (mode) {
+                                    ImportDestination.SHOPPING -> Icons.Rounded.ShoppingCart
+                                    ImportDestination.TASKS -> Icons.Rounded.TaskAlt
+                                    ImportDestination.RECIPE -> Icons.Rounded.MenuBook
                                 },
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                         },
-                        label = { Text(mode.label) }
+                        label = { Text(mode.label, maxLines = 1) }
                     )
                 }
             }
 
+            if (destination == ImportDestination.RECIPE) {
+                OutlinedTextField(
+                    value = recipeTitle,
+                    onValueChange = { recipeTitle = it },
+                    label = { Text("Recipe title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RECIPE_CATEGORIES.forEach { cat ->
+                        FilterChip(
+                            selected = recipeCategory == cat,
+                            onClick = { recipeCategory = cat },
+                            label = { Text(cat, maxLines = 1) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${parsedRecipeBase.ingredients.size} ingredients • ${parsedRecipeBase.steps.size} steps • ${parsedRecipeBase.cookMinutes}m cook",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (parsedRecipeBase.ingredients.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = "Ingredients",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        items(parsedRecipeBase.ingredients.size) { idx ->
+                            val ing = parsedRecipeBase.ingredients[idx]
+                            val qtyLabel = MealPlannerEngine.formatQuantity(ing.quantity, ing.unit, ing.quantityText)
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = listOfNotNull(qtyLabel, ing.name).joinToString(" "),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ing.categoryName?.let { aisle ->
+                                        Text(
+                                            text = aisle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (parsedRecipeBase.steps.isNotEmpty()) {
+                        item {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Method Steps",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        items(parsedRecipeBase.steps.size) { idx ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "${idx + 1}. ${parsedRecipeBase.steps[idx]}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val finalDraft = parsedRecipeBase.copy(
+                    title = recipeTitle.trim().ifBlank { "Imported Recipe" },
+                    category = recipeCategory
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onReviewRecipeInEditor(finalDraft)
+                            onDismiss()
+                        },
+                        enabled = recipeTitle.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Edit Details")
+                    }
+                    Button(
+                        onClick = {
+                            onSaveImportedRecipe(finalDraft)
+                            onDismiss()
+                        },
+                        enabled = recipeTitle.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Save Recipe")
+                    }
+                }
+            } else {
             if (destination == ImportDestination.SHOPPING) {
                 if (shoppingLists.isNotEmpty()) {
                     Row(
@@ -370,6 +528,7 @@ fun ShareImportSheet(
                 ImportDestination.SHOPPING -> selectedShoppingListId.isNotBlank()
                 ImportDestination.TASKS -> selectedTaskListId.isNotBlank() &&
                     (!importAsSubtasks || !selectedParentTaskId.isNullOrBlank())
+                ImportDestination.RECIPE -> false
             }
 
             Row(
@@ -398,6 +557,7 @@ fun ShareImportSheet(
                                     selectedRows.map { it.text.trim() }
                                 )
                             }
+                            ImportDestination.RECIPE -> Unit
                         }
                         onDismiss()
                     },
@@ -406,6 +566,7 @@ fun ShareImportSheet(
                 ) {
                     Text("Import (${selectedRows.size})")
                 }
+            }
             }
         }
     }
