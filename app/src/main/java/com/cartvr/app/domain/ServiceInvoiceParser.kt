@@ -3,6 +3,17 @@ package com.cartvr.app.domain
 import java.time.LocalDate
 import java.util.Locale
 
+enum class ServiceIntervalPreset(
+    val key: String,
+    val chipLabel: String,
+    val defaultKm: Int,
+    val defaultMonths: Long
+) {
+    CAR_SERVICE("car_service", "Car Service (15k / 12m)", 15_000, 12L),
+    TYRE_ROTATION("tyre_rotation", "Tyres / Align (10k / 12m)", 10_000, 12L),
+    CUSTOM("custom", "Custom", 10_000, 6L)
+}
+
 data class ParsedServiceInvoice(
     val serviceDate: String?,
     val mileageKm: Int?,
@@ -11,7 +22,10 @@ data class ParsedServiceInvoice(
     val invoiceNumber: String?,
     val phone: String?,
     val nextServiceDate: String?,
-    val nextServiceKm: Int?
+    val nextServiceKm: Int?,
+    val suggestedInterval: ServiceIntervalPreset = ServiceIntervalPreset.CAR_SERVICE,
+    val registrationNumber: String? = null,
+    val detectedWorkSummary: String? = null
 ) {
     val hasAnything: Boolean
         get() = listOf(serviceDate, mileageKm, totalCost, provider, invoiceNumber).any { it != null }
@@ -63,21 +77,25 @@ object ServiceInvoiceParser {
     )
 
     private val moneyRegex = Regex("""R?\s?(\d{1,3}(?:[ ,]\d{3})*(?:[.,]\d{2})|\d+[.,]\d{2})""")
+    private val strictAmountDueRegex = Regex(
+        """\b(amount\s*due|total\s*due|balance\s*due|grand\s*total|invoice\s*total|total\s*incl|total\s*\(incl|totaal\s*verskuldig|bedrag\s*verskuldig)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val primaryTotalRegex = Regex(
-        """\b(amount\s*due|total\s*due|balance\s*due|grand\s*total|invoice\s*total|total\s*incl|total\s*\(incl|totaal\s*verskuldig|bedrag\s*verskuldig|totaal|total)\b""",
+        """\b(totaal|total)\b""",
         RegexOption.IGNORE_CASE
     )
     private val excludedTotalRegex = Regex(
-        """\b(sub\s*total|subtotal|vat|btw|excl|exclusive)\b""",
+        """\b(sub\s*total|subtotal|vat|btw|excl|exclusive|total\s*goods|goods\s*total)\b""",
         RegexOption.IGNORE_CASE
     )
 
     private val invoiceNoRegex = Regex(
-        """\b(?:tax\s*invoice|invoice|inv|belastingfaktuur|faktuur)\s*(?:no|nr|number|num|#)?\.?\s*[:#-]?\s*([A-Z]{0,4}[-/]?\d[\w/-]{2,})\b""",
+        """\b(?:tax\s*invoice|invoice|inv|document|doc|belastingfaktuur|faktuur)\s*(?:no|nr|number|num|#)?\.?\s*[:#-]?\s*([A-Z]{0,4}[-/]?\d[\w/-]{2,})\b""",
         RegexOption.IGNORE_CASE
     )
     private val invoiceLabelOnlyRegex = Regex(
-        """\b(?:tax\s*invoice|invoice|inv|belastingfaktuur|faktuur)\s*(?:no|nr|number|num|#)\b""",
+        """\b(?:tax\s*invoice|invoice|inv|document|doc|belastingfaktuur|faktuur)\s*(?:no|nr|number|num|#)\b""",
         RegexOption.IGNORE_CASE
     )
     private val jobNoRegex = Regex(
@@ -93,7 +111,15 @@ object ServiceInvoiceParser {
         RegexOption.IGNORE_CASE
     )
     private val providerBonusRegex = Regex(
-        """\b(motors|motor|auto|garage|service|workshop|tyres|tires|mercedes|toyota|vw|ford|bmw|pty|ltd|cc|engineering|diesel)\b""",
+        """\b(motors|motor|auto|garage|service|workshop|tyremart|tyres|tires|autowiel|mercedes|toyota|vw|ford|bmw|pty|ltd|cc|engineering|diesel)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val tyreInvoiceRegex = Regex(
+        """\b(tyremart|autowiel|wheel\s*alignment|wheel\s*balanc|rotation|copperslip|tyre|tyres|bande|wielsporing)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val saPlateRegex = Regex(
+        """\b([A-Z]{2}\s?\d{2}\s?[A-Z]{2}\s?(?:GP|WC|ZN|EC|FS|MP|NW|LP|NC))\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -108,6 +134,18 @@ object ServiceInvoiceParser {
         val invoiceNumber = extractInvoiceNumber(lines, mileageKm)
         val phone = extractPhone(lines)
         val provider = extractProvider(lines)
+        val registrationNumber = extractRegistrationNumber(lines)
+        val isTyreInvoice = lines.any { tyreInvoiceRegex.containsMatchIn(it) }
+        val suggestedInterval = if (isTyreInvoice) {
+            ServiceIntervalPreset.TYRE_ROTATION
+        } else {
+            ServiceIntervalPreset.CAR_SERVICE
+        }
+        val detectedWorkSummary = if (isTyreInvoice) {
+            buildTyreWorkSummary(lines)
+        } else {
+            null
+        }
 
         return ParsedServiceInvoice(
             serviceDate = serviceDate,
@@ -116,22 +154,32 @@ object ServiceInvoiceParser {
             provider = provider,
             invoiceNumber = invoiceNumber,
             phone = phone,
-            nextServiceDate = nextServiceDate(serviceDate),
-            nextServiceKm = nextServiceKm(mileageKm)
+            nextServiceDate = nextServiceDate(serviceDate, suggestedInterval.defaultMonths),
+            nextServiceKm = nextServiceKm(mileageKm, suggestedInterval.defaultKm),
+            suggestedInterval = suggestedInterval,
+            registrationNumber = registrationNumber,
+            detectedWorkSummary = detectedWorkSummary
         )
     }
 
-    fun nextServiceDate(serviceIso: String?): String? {
+    fun nextServiceDate(
+        serviceIso: String?,
+        intervalMonths: Long = SERVICE_INTERVAL_MONTHS
+    ): String? {
         val clean = serviceIso?.trim()?.ifBlank { null } ?: return null
+        val months = intervalMonths.coerceIn(1L, 60L)
         return runCatching {
-            LocalDate.parse(clean).plusMonths(SERVICE_INTERVAL_MONTHS).toString()
+            LocalDate.parse(clean).plusMonths(months).toString()
         }.getOrNull()
     }
 
-    fun nextServiceKm(mileage: Int?): Int? {
+    fun nextServiceKm(
+        mileage: Int?,
+        intervalKm: Int = SERVICE_INTERVAL_KM
+    ): Int? {
         val km = mileage ?: return null
-        if (km < 0) return null
-        return km + SERVICE_INTERVAL_KM
+        if (km < 0 || intervalKm <= 0) return null
+        return km + intervalKm
     }
 
     private fun extractServiceDate(lines: List<String>, today: LocalDate): String? {
@@ -263,7 +311,30 @@ object ServiceInvoiceParser {
     }
 
     private fun extractTotalCost(lines: List<String>): Double? {
-        // Pass 1: primary total labels without subtotal/vat/excl keywords
+        // Pass 1: strict Amount Due / Total Due / Grand Total / Total Incl
+        for (i in lines.indices) {
+            val line = lines[i]
+            val twoLineAmountDue = line.equals("AMOUNT", ignoreCase = true) &&
+                i + 1 < lines.size &&
+                lines[i + 1].startsWith("DUE", ignoreCase = true)
+
+            if ((strictAmountDueRegex.containsMatchIn(line) || twoLineAmountDue) &&
+                !excludedTotalRegex.containsMatchIn(line)
+            ) {
+                val amounts = extractMoneyAmountsFromLine(line)
+                if (amounts.isNotEmpty()) return amounts.last()
+                if (i + 1 < lines.size) {
+                    val nextAmounts = extractMoneyAmountsFromLine(lines[i + 1])
+                    if (nextAmounts.isNotEmpty()) return nextAmounts.first()
+                }
+                if (twoLineAmountDue && i + 2 < lines.size) {
+                    val next2Amounts = extractMoneyAmountsFromLine(lines[i + 2])
+                    if (next2Amounts.isNotEmpty()) return next2Amounts.first()
+                }
+            }
+        }
+
+        // Pass 2: generic total labels without subtotal/vat/excl/total goods
         for (i in lines.indices) {
             val line = lines[i]
             if (primaryTotalRegex.containsMatchIn(line) && !excludedTotalRegex.containsMatchIn(line)) {
@@ -276,10 +347,12 @@ object ServiceInvoiceParser {
             }
         }
 
-        // Pass 2: primary total labels even if excl/vat appears on same header line
+        // Pass 3: primary total labels even if excl/vat appears on same header line
         for (i in lines.indices) {
             val line = lines[i]
-            if (primaryTotalRegex.containsMatchIn(line)) {
+            if ((strictAmountDueRegex.containsMatchIn(line) || primaryTotalRegex.containsMatchIn(line)) &&
+                !excludedTotalRegex.containsMatchIn(line)
+            ) {
                 val amounts = extractMoneyAmountsFromLine(line)
                 if (amounts.isNotEmpty()) return amounts.last()
                 if (i + 1 < lines.size) {
@@ -423,6 +496,30 @@ object ServiceInvoiceParser {
             }
         } else {
             chosen
+        }
+    }
+
+    private fun extractRegistrationNumber(lines: List<String>): String? {
+        for (line in lines) {
+            val m = saPlateRegex.find(line)
+            if (m != null) {
+                return m.groupValues[1].uppercase(Locale.US).replace(Regex("\\s+"), " ").trim()
+            }
+        }
+        return null
+    }
+
+    private fun buildTyreWorkSummary(lines: List<String>): String {
+        val blob = lines.joinToString(" ").lowercase(Locale.US)
+        val parts = buildList {
+            if (blob.contains("alignment") || blob.contains("wielsporing")) add("Wheel Alignment")
+            if (blob.contains("balanc")) add("Wheel Balancing")
+            if (blob.contains("rotation")) add("Tyre Rotation")
+        }
+        return if (parts.isNotEmpty()) {
+            parts.joinToString(", ")
+        } else {
+            "Tyre Rotation & Alignment"
         }
     }
 }

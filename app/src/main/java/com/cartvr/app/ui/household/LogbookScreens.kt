@@ -112,6 +112,7 @@ import com.cartvr.app.domain.HouseholdHelpers
 import com.cartvr.app.domain.LogbookCategory
 import com.cartvr.app.domain.LogbookServiceDetails
 import com.cartvr.app.domain.ParsedServiceInvoice
+import com.cartvr.app.domain.ServiceIntervalPreset
 import com.cartvr.app.domain.ServiceInvoiceParser
 import com.cartvr.app.domain.ZarMoney
 import kotlinx.coroutines.launch
@@ -900,6 +901,37 @@ fun LogbookEditorSheet(
     var nextServiceKm by remember(initialEntry?.id) {
         mutableStateOf(initialEntry?.nextServiceKm?.toString().orEmpty())
     }
+    var intervalPreset by remember(initialEntry?.id, prefillVehicle?.id) {
+        mutableStateOf(ServiceIntervalPreset.CAR_SERVICE)
+    }
+    var customIntervalKm by remember(initialEntry?.id, prefillVehicle?.id) {
+        mutableStateOf("10000")
+    }
+    var customIntervalMonths by remember(initialEntry?.id, prefillVehicle?.id) {
+        mutableStateOf("6")
+    }
+
+    val activeIntervalKm = if (intervalPreset == ServiceIntervalPreset.CUSTOM) {
+        customIntervalKm.filter { it.isDigit() }.toIntOrNull()?.coerceIn(500, 100_000) ?: 10_000
+    } else {
+        intervalPreset.defaultKm
+    }
+    val activeIntervalMonths = if (intervalPreset == ServiceIntervalPreset.CUSTOM) {
+        customIntervalMonths.filter { it.isDigit() }.toLongOrNull()?.coerceIn(1L, 60L) ?: 12L
+    } else {
+        intervalPreset.defaultMonths
+    }
+
+    fun applyIntervalTargets(kmInterval: Int, monthsInterval: Long) {
+        val kmVal = serviceMileage.filter { it.isDigit() }.toIntOrNull()
+        ServiceInvoiceParser.nextServiceKm(kmVal, kmInterval)?.let {
+            nextServiceKm = it.toString()
+        }
+        ServiceInvoiceParser.nextServiceDate(lastDate, monthsInterval)?.let {
+            nextDueDate = it
+            scheduleCalendarReminder = true
+        }
+    }
 
     var pendingPhotoUri by remember(initialEntry?.id) { mutableStateOf<Uri?>(null) }
     var removePhoto by remember(initialEntry?.id) { mutableStateOf(false) }
@@ -1322,20 +1354,60 @@ fun LogbookEditorSheet(
                         )
                     }
 
+                    Text(
+                        text = "Service Interval",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ServiceIntervalPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = intervalPreset == preset,
+                                onClick = {
+                                    intervalPreset = preset
+                                    if (preset != ServiceIntervalPreset.CUSTOM) {
+                                        applyIntervalTargets(preset.defaultKm, preset.defaultMonths)
+                                    }
+                                },
+                                label = { Text(preset.chipLabel, maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    if (intervalPreset == ServiceIntervalPreset.CUSTOM) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customIntervalKm,
+                                onValueChange = { raw -> customIntervalKm = raw.filter { it.isDigit() } },
+                                label = { Text("Every (km)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = customIntervalMonths,
+                                onValueChange = { raw -> customIntervalMonths = raw.filter { it.isDigit() } },
+                                label = { Text("Every (months)") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
                     TextButton(
-                        onClick = {
-                            val kmVal = serviceMileage.filter { it.isDigit() }.toIntOrNull()
-                            ServiceInvoiceParser.nextServiceKm(kmVal)?.let {
-                                nextServiceKm = it.toString()
-                            }
-                            ServiceInvoiceParser.nextServiceDate(lastDate)?.let {
-                                nextDueDate = it
-                                scheduleCalendarReminder = true
-                            }
-                        },
+                        onClick = { applyIntervalTargets(activeIntervalKm, activeIntervalMonths) },
                         enabled = serviceMileage.isNotBlank() || lastDate.isNotBlank()
                     ) {
-                        Text("Set next service (+15,000 km / +12 months)")
+                        Text("Set next service (+${HouseholdHelpers.formatKm(activeIntervalKm)} / +$activeIntervalMonths mo)")
                     }
 
                     val targetKmInt = nextServiceKm.filter { it.isDigit() }.toIntOrNull()
@@ -1478,13 +1550,24 @@ fun LogbookEditorSheet(
                     found.phone?.let {
                         Text("• Phone: $it", style = MaterialTheme.typography.bodyMedium)
                     }
+                    found.registrationNumber?.let {
+                        Text("• Reg: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    found.detectedWorkSummary?.let {
+                        Text("• Work: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
                     if (found.nextServiceKm != null || found.nextServiceDate != null) {
                         val nextParts = listOfNotNull(
                             found.nextServiceKm?.let { HouseholdHelpers.formatKm(it) },
                             found.nextServiceDate
                         )
+                        val intervalTag = if (found.suggestedInterval == ServiceIntervalPreset.TYRE_ROTATION) {
+                            "10,000 km / 12 mo"
+                        } else {
+                            "15,000 km / 12 mo"
+                        }
                         Text(
-                            text = "Next service: ${nextParts.joinToString(" or ")} (whichever comes first)",
+                            text = "Next (${intervalTag}): ${nextParts.joinToString(" or ")} (whichever comes first)",
                             style = MaterialTheme.typography.bodySmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
@@ -1496,11 +1579,18 @@ fun LogbookEditorSheet(
             confirmButton = {
                 Button(
                     onClick = {
+                        intervalPreset = found.suggestedInterval
                         found.serviceDate?.let { lastDate = it }
                         found.mileageKm?.let { serviceMileage = it.toString() }
                         found.totalCost?.let { serviceCost = String.format(Locale.US, "%.2f", it) }
                         found.provider?.let { serviceProvider = it }
                         found.invoiceNumber?.let { invoiceNumber = it }
+                        if (referenceCode.isBlank() && !found.registrationNumber.isNullOrBlank()) {
+                            referenceCode = found.registrationNumber
+                        }
+                        if (notes.isBlank() && !found.detectedWorkSummary.isNullOrBlank()) {
+                            notes = found.detectedWorkSummary
+                        }
                         if (contactPhone.isBlank() && !found.phone.isNullOrBlank()) {
                             contactPhone = found.phone
                         }
@@ -1510,7 +1600,11 @@ fun LogbookEditorSheet(
                             scheduleCalendarReminder = true
                         }
                         if (title.isBlank()) {
-                            title = "Vehicle Service"
+                            title = if (found.suggestedInterval == ServiceIntervalPreset.TYRE_ROTATION) {
+                                "Tyre Rotation & Alignment"
+                            } else {
+                                "Vehicle Service"
+                            }
                         }
                         scanResult = null
                     }
@@ -1544,7 +1638,7 @@ fun LogbookEditorSheet(
                             if (field == "last") {
                                 lastDate = chosen
                                 if (isVehicleCategory && nextDueDate.isBlank()) {
-                                    ServiceInvoiceParser.nextServiceDate(chosen)?.let {
+                                    ServiceInvoiceParser.nextServiceDate(chosen, activeIntervalMonths)?.let {
                                         nextDueDate = it
                                         scheduleCalendarReminder = true
                                     }
