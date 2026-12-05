@@ -13,7 +13,6 @@ import com.cartvr.app.data.diagnostics.CrashLogger
 import com.cartvr.app.domain.HouseholdHelpers
 import com.cartvr.app.domain.LogbookCategory
 import com.cartvr.app.domain.LogbookServiceDetails
-import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.data.local.dao.CartVrDao
 import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.cartvr.app.data.diagnostics.CrashLogger
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.CancellationException
@@ -23,7 +24,7 @@ object InvoiceTextRecognizer {
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         try {
             val image = InputImage.fromFilePath(appContext, uri)
-            val visionText = suspendCancellableCoroutine { cont ->
+            val visionText = suspendCancellableCoroutine<Text?> { cont ->
                 recognizer.process(image)
                     .addOnSuccessListener { result ->
                         if (cont.isActive) cont.resume(result)
