@@ -2,13 +2,15 @@ package com.cartvr.app.ui.household
 
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAPhoto
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Call
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,15 +81,21 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -94,22 +104,28 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.cartvr.app.data.local.entity.LogbookEntryEntity
+import com.cartvr.app.data.ocr.InvoiceTextRecognizer
+import com.cartvr.app.data.storage.InvoiceImageDecoder
 import com.cartvr.app.domain.HouseholdHelpers
 import com.cartvr.app.domain.LogbookCategory
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.cartvr.app.domain.LogbookServiceDetails
+import com.cartvr.app.domain.ParsedServiceInvoice
+import com.cartvr.app.domain.ServiceInvoiceParser
+import com.cartvr.app.domain.ZarMoney
+import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
 fun LogbookTabContent(
     entries: List<LogbookEntryEntity>,
     onEditEntry: (LogbookEntryEntity) -> Unit,
+    onLogNewVehicleService: (LogbookEntryEntity) -> Unit,
     onDeleteEntry: (LogbookEntryEntity) -> Unit,
     onLoadPhoto: suspend (LogbookEntryEntity) -> File?,
     onAddDueToCalendar: (LogbookEntryEntity) -> Unit
@@ -117,20 +133,45 @@ fun LogbookTabContent(
     val context = LocalContext.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategoryKey by rememberSaveable { mutableStateOf("all") }
+    var selectedVehicleKey by rememberSaveable { mutableStateOf("all") }
     var confirmDelete by remember { mutableStateOf<LogbookEntryEntity?>(null) }
     var viewingPhotoEntry by remember { mutableStateOf<LogbookEntryEntity?>(null) }
 
-    val filtered = remember(entries, searchQuery, selectedCategoryKey) {
+    val vehicleTitles = remember(entries) {
+        entries
+            .filter { it.category.equals(LogbookCategory.VEHICLES.key, ignoreCase = true) }
+            .map { it.title.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .sortedBy { it.lowercase() }
+    }
+
+    val isVehicleFilter = selectedCategoryKey == LogbookCategory.VEHICLES.key
+
+    val filtered = remember(entries, searchQuery, selectedCategoryKey, selectedVehicleKey) {
         val q = searchQuery.trim().lowercase()
-        entries.filter { entry ->
+        val matched = entries.filter { entry ->
             val catOk = selectedCategoryKey == "all" ||
                 entry.category.equals(selectedCategoryKey, ignoreCase = true)
+            val vehicleOk = !isVehicleFilter ||
+                selectedVehicleKey == "all" ||
+                entry.title.trim().equals(selectedVehicleKey, ignoreCase = true)
             val qOk = q.isEmpty() ||
                 entry.title.lowercase().contains(q) ||
                 (entry.subtitle?.lowercase()?.contains(q) == true) ||
                 (entry.referenceCode?.lowercase()?.contains(q) == true) ||
+                (entry.serviceProvider?.lowercase()?.contains(q) == true) ||
+                (entry.invoiceNumber?.lowercase()?.contains(q) == true) ||
                 (entry.notes?.lowercase()?.contains(q) == true)
-            catOk && qOk
+            catOk && vehicleOk && qOk
+        }
+        if (isVehicleFilter) {
+            matched.sortedWith(
+                compareByDescending<LogbookEntryEntity> { it.lastDate ?: "" }
+                    .thenByDescending { it.updatedAt }
+            )
+        } else {
+            matched
         }
     }
 
@@ -171,9 +212,37 @@ fun LogbookTabContent(
             LogbookCategory.entries.forEach { cat ->
                 FilterChip(
                     selected = selectedCategoryKey == cat.key,
-                    onClick = { selectedCategoryKey = cat.key },
+                    onClick = {
+                        selectedCategoryKey = cat.key
+                        if (cat != LogbookCategory.VEHICLES) {
+                            selectedVehicleKey = "all"
+                        }
+                    },
                     label = { Text(cat.label, maxLines = 1) }
                 )
+            }
+        }
+
+        if (isVehicleFilter && vehicleTitles.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedVehicleKey == "all",
+                    onClick = { selectedVehicleKey = "all" },
+                    label = { Text("All Vehicles", maxLines = 1) }
+                )
+                vehicleTitles.forEach { vehicleName ->
+                    FilterChip(
+                        selected = selectedVehicleKey.equals(vehicleName, ignoreCase = true),
+                        onClick = { selectedVehicleKey = vehicleName },
+                        label = { Text(vehicleName, maxLines = 1) }
+                    )
+                }
             }
         }
 
@@ -223,6 +292,11 @@ fun LogbookTabContent(
                         entry = entry,
                         todayIso = todayIso,
                         onEdit = { onEditEntry(entry) },
+                        onLogNewService = if (entry.category.equals(LogbookCategory.VEHICLES.key, ignoreCase = true)) {
+                            { onLogNewVehicleService(entry) }
+                        } else {
+                            null
+                        },
                         onDelete = { confirmDelete = entry },
                         onViewPhoto = { viewingPhotoEntry = entry },
                         onAddDueToCalendar = { onAddDueToCalendar(entry) },
@@ -281,6 +355,7 @@ private fun LogbookEntryCard(
     entry: LogbookEntryEntity,
     todayIso: String,
     onEdit: () -> Unit,
+    onLogNewService: (() -> Unit)? = null,
     onDelete: () -> Unit,
     onViewPhoto: () -> Unit,
     onAddDueToCalendar: () -> Unit,
@@ -381,6 +456,16 @@ private fun LogbookEntryCard(
                                 onEdit()
                             }
                         )
+                        if (onLogNewService != null) {
+                            DropdownMenuItem(
+                                text = { Text("Log New Service") },
+                                leadingIcon = { Icon(Icons.Rounded.DirectionsCar, contentDescription = null) },
+                                onClick = {
+                                    menuOpen = false
+                                    onLogNewService()
+                                }
+                            )
+                        }
                         if (!entry.nextDueDate.isNullOrBlank()) {
                             DropdownMenuItem(
                                 text = { Text("Add due date to Calendar") },
@@ -430,35 +515,137 @@ private fun LogbookEntryCard(
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Text(
-                                text = "Last: $last",
+                                text = if (category == LogbookCategory.VEHICLES) "Service: $last" else "Last: $last",
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
                     entry.nextDueDate?.takeIf { it.isNotBlank() }?.let { due ->
+                        if (category != LogbookCategory.VEHICLES || entry.nextServiceKm == null) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isDueOrOverdue) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onAddDueToCalendar)
+                            ) {
+                                Text(
+                                    text = "Due: $due • Tap to remind",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isDueOrOverdue) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val hasServiceMetadata = entry.serviceMileageKm != null ||
+                entry.serviceCost != null ||
+                !entry.serviceProvider.isNullOrBlank() ||
+                !entry.invoiceNumber.isNullOrBlank()
+            if (hasServiceMetadata) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    entry.serviceMileageKm?.let { km ->
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (isDueOrOverdue) {
-                                MaterialTheme.colorScheme.errorContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            },
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(onClick = onAddDueToCalendar)
+                            color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Text(
-                                text = "Due: $due • Tap to remind",
+                                text = HouseholdHelpers.formatKm(km),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isDueOrOverdue) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                },
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
+                    }
+                    entry.serviceCost?.let { cost ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = ZarMoney.formatZar(cost, alwaysShowCents = true),
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    entry.serviceProvider?.takeIf { it.isNotBlank() }?.let { provider ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = provider,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    entry.invoiceNumber?.takeIf { it.isNotBlank() }?.let { inv ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = "Inv: $inv",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (category == LogbookCategory.VEHICLES && entry.nextServiceKm != null) {
+                val nextParts = buildList {
+                    entry.nextServiceKm?.let { add(HouseholdHelpers.formatKm(it)) }
+                    entry.nextDueDate?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }
+                if (nextParts.isNotEmpty()) {
+                    val hasDueDate = !entry.nextDueDate.isNullOrBlank()
+                    val nextLabel = "Next service: ${nextParts.joinToString(" or ")}" +
+                        if (hasDueDate) " • Tap to remind" else ""
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isDueOrOverdue) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .let { mod ->
+                                if (hasDueDate) mod.clickable(onClick = onAddDueToCalendar) else mod
+                            }
+                    ) {
+                        Text(
+                            text = nextLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isDueOrOverdue) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -530,65 +717,119 @@ private fun LogbookPhotoViewerDialog(
     val photoBitmap by produceState<Bitmap?>(initialValue = null, entry.id, entry.photoPath) {
         val file = onLoadPhoto(entry)
         value = if (file != null && file.exists()) {
-            withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
-            }
+            InvoiceImageDecoder.decodeFile(file)
         } else {
             null
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ZoomableInvoiceViewer(
+        bitmap = photoBitmap,
+        title = entry.title,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun ZoomableInvoiceViewer(
+    bitmap: Bitmap?,
+    title: String,
+    onDismiss: () -> Unit
+) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
         ) {
-            Column(
+            if (bitmap == null) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+            } else {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 6f)
+                                scale = nextScale
+                                offset = if (nextScale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    offset + pan
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                }
+                            )
+                        }
+                        .graphicsLayer(
+                            scaleX = scale,
+                            scaleY = scale,
+                            translationX = offset.x,
+                            translationY = offset.y
+                        )
+                )
+            }
+
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .align(Alignment.TopCenter)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = entry.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close")
-                    }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
                 }
+            }
 
-                val bmp = photoBitmap
-                if (bmp == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(240.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                } else {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = entry.title,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 200.dp, max = 460.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    )
-                }
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Pinch or double-tap to zoom",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
             }
         }
     }
@@ -598,6 +839,8 @@ private fun LogbookPhotoViewerDialog(
 @Composable
 fun LogbookEditorSheet(
     initialEntry: LogbookEntryEntity?,
+    prefillVehicle: LogbookEntryEntity? = null,
+    existingVehicles: List<LogbookEntryEntity> = emptyList(),
     onLoadPhoto: suspend (LogbookEntryEntity) -> File?,
     onCreateCameraCaptureUri: () -> Pair<Uri, File>?,
     onDismiss: () -> Unit,
@@ -612,29 +855,95 @@ fun LogbookEditorSheet(
         notes: String?,
         isShared: Boolean,
         newLocalPhotoUri: Uri?,
-        removePhoto: Boolean
+        removePhoto: Boolean,
+        service: LogbookServiceDetails,
+        scheduleCalendarReminder: Boolean
     ) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val seedSource = initialEntry ?: prefillVehicle
 
-    var category by remember(initialEntry?.id) {
-        mutableStateOf(LogbookCategory.fromKey(initialEntry?.category).key)
+    var category by remember(initialEntry?.id, prefillVehicle?.id) {
+        mutableStateOf(
+            if (prefillVehicle != null) LogbookCategory.VEHICLES.key
+            else LogbookCategory.fromKey(initialEntry?.category).key
+        )
     }
-    var title by remember(initialEntry?.id) { mutableStateOf(initialEntry?.title.orEmpty()) }
-    var subtitle by remember(initialEntry?.id) { mutableStateOf(initialEntry?.subtitle.orEmpty()) }
-    var referenceCode by remember(initialEntry?.id) { mutableStateOf(initialEntry?.referenceCode.orEmpty()) }
-    var contactPhone by remember(initialEntry?.id) { mutableStateOf(initialEntry?.contactPhone.orEmpty()) }
-    var lastDate by remember(initialEntry?.id) { mutableStateOf(initialEntry?.lastDate.orEmpty()) }
-    var nextDueDate by remember(initialEntry?.id) { mutableStateOf(initialEntry?.nextDueDate.orEmpty()) }
-    var notes by remember(initialEntry?.id) { mutableStateOf(initialEntry?.notes.orEmpty()) }
-    var isShared by remember(initialEntry?.id) { mutableStateOf(initialEntry?.isShared ?: true) }
+    var title by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(seedSource?.title.orEmpty()) }
+    var subtitle by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(seedSource?.subtitle.orEmpty()) }
+    var referenceCode by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(initialEntry?.referenceCode.orEmpty()) }
+    var contactPhone by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(seedSource?.contactPhone.orEmpty()) }
+    var lastDate by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(initialEntry?.lastDate.orEmpty()) }
+    var nextDueDate by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(initialEntry?.nextDueDate.orEmpty()) }
+    var notes by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(initialEntry?.notes.orEmpty()) }
+    var isShared by remember(initialEntry?.id, prefillVehicle?.id) { mutableStateOf(seedSource?.isShared ?: true) }
+    var scheduleCalendarReminder by remember(initialEntry?.id, prefillVehicle?.id) {
+        mutableStateOf(false)
+    }
+
+    var serviceMileage by remember(initialEntry?.id) {
+        mutableStateOf(initialEntry?.serviceMileageKm?.toString().orEmpty())
+    }
+    var serviceCost by remember(initialEntry?.id) {
+        mutableStateOf(
+            initialEntry?.serviceCost?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+        )
+    }
+    var serviceProvider by remember(initialEntry?.id) {
+        mutableStateOf(initialEntry?.serviceProvider.orEmpty())
+    }
+    var invoiceNumber by remember(initialEntry?.id) {
+        mutableStateOf(initialEntry?.invoiceNumber.orEmpty())
+    }
+    var nextServiceKm by remember(initialEntry?.id) {
+        mutableStateOf(initialEntry?.nextServiceKm?.toString().orEmpty())
+    }
 
     var pendingPhotoUri by remember(initialEntry?.id) { mutableStateOf<Uri?>(null) }
     var removePhoto by remember(initialEntry?.id) { mutableStateOf(false) }
     var cameraTempUri by remember { mutableStateOf<Uri?>(null) }
+    var showFullViewer by remember(initialEntry?.id) { mutableStateOf(false) }
+
+    var isScanning by remember(initialEntry?.id) { mutableStateOf(false) }
+    var scanResult by remember(initialEntry?.id) { mutableStateOf<ParsedServiceInvoice?>(null) }
+    var scanMessage by remember(initialEntry?.id) { mutableStateOf<String?>(null) }
+    var lastAutoScannedUri by remember(initialEntry?.id) { mutableStateOf<Uri?>(null) }
 
     var pickDateField by remember { mutableStateOf<String?>(null) } // "last" or "due"
+
+    val isVehicleCategory = category == LogbookCategory.VEHICLES.key
+
+    fun startInvoiceScan() {
+        if (isScanning) return
+        coroutineScope.launch {
+            isScanning = true
+            scanMessage = null
+            try {
+                val targetUri = pendingPhotoUri ?: initialEntry?.let { entry ->
+                    onLoadPhoto(entry)?.let { file -> Uri.fromFile(file) }
+                }
+                if (targetUri == null) {
+                    scanMessage = "Couldn't load the photo to scan."
+                    return@launch
+                }
+                val rawText = InvoiceTextRecognizer.readText(context, targetUri)
+                if (rawText.isNullOrBlank()) {
+                    scanMessage = "Couldn't read details from this photo. Try a clearer, flat, well-lit photo — or type them in."
+                    return@launch
+                }
+                val parsed = ServiceInvoiceParser.parse(rawText)
+                if (!parsed.hasAnything) {
+                    scanMessage = "Couldn't read details from this photo. Try a clearer, flat, well-lit photo — or type them in."
+                } else {
+                    scanResult = parsed
+                }
+            } finally {
+                isScanning = false
+            }
+        }
+    }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -642,6 +951,7 @@ fun LogbookEditorSheet(
         if (uri != null) {
             pendingPhotoUri = uri
             removePhoto = false
+            scanMessage = null
         }
     }
 
@@ -651,6 +961,15 @@ fun LogbookEditorSheet(
         if (success && cameraTempUri != null) {
             pendingPhotoUri = cameraTempUri
             removePhoto = false
+            scanMessage = null
+        }
+    }
+
+    LaunchedEffect(pendingPhotoUri, isVehicleCategory) {
+        val uri = pendingPhotoUri
+        if (uri != null && isVehicleCategory && uri != lastAutoScannedUri) {
+            lastAutoScannedUri = uri
+            startInvoiceScan()
         }
     }
 
@@ -663,20 +982,10 @@ fun LogbookEditorSheet(
     ) {
         value = when {
             removePhoto -> null
-            pendingPhotoUri != null -> withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openInputStream(pendingPhotoUri!!)?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
-                }.getOrNull()
-            }
+            pendingPhotoUri != null -> InvoiceImageDecoder.decodeUri(context, pendingPhotoUri!!)
             initialEntry != null && !initialEntry.photoPath.isNullOrBlank() -> {
                 val f = onLoadPhoto(initialEntry)
-                if (f != null && f.exists()) {
-                    withContext(Dispatchers.IO) {
-                        runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
-                    }
-                } else null
+                if (f != null && f.exists()) InvoiceImageDecoder.decodeFile(f) else null
             }
             else -> null
         }
@@ -714,15 +1023,55 @@ fun LogbookEditorSheet(
                 }
             }
 
+            if (isVehicleCategory && initialEntry == null && existingVehicles.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Vehicle",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        existingVehicles.forEach { vehicle ->
+                            val selected = title.trim().equals(vehicle.title.trim(), ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    title = vehicle.title
+                                    if (!vehicle.subtitle.isNullOrBlank()) subtitle = vehicle.subtitle
+                                    if (contactPhone.isBlank() && !vehicle.contactPhone.isNullOrBlank()) {
+                                        contactPhone = vehicle.contactPhone
+                                    }
+                                    isShared = vehicle.isShared
+                                },
+                                label = { Text(vehicle.title, maxLines = 1) }
+                            )
+                        }
+                        FilterChip(
+                            selected = existingVehicles.none { it.title.trim().equals(title.trim(), ignoreCase = true) },
+                            onClick = {
+                                title = ""
+                                subtitle = ""
+                            },
+                            label = { Text("+ New Vehicle", maxLines = 1) }
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },
-                label = { Text("Title") },
+                label = { Text(if (isVehicleCategory) "Vehicle Name" else "Title") },
                 placeholder = {
                     Text(
                         when (LogbookCategory.fromKey(category)) {
                             LogbookCategory.HOME -> "e.g. Samsung Fridge, Pool Pump"
-                            LogbookCategory.VEHICLES -> "e.g. Toyota Hilux, VW Polo"
+                            LogbookCategory.VEHICLES -> "e.g. Mercedes C200K, Toyota Hilux"
                             LogbookCategory.PETS -> "e.g. Amos Vaccination, Vet Record"
                             LogbookCategory.CONTRACTORS -> "e.g. Johan Plumber"
                         }
@@ -773,7 +1122,12 @@ fun LogbookEditorSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = if (lastDate.isBlank()) "Last Date" else "Last: $lastDate",
+                        text = when {
+                            isVehicleCategory && lastDate.isBlank() -> "Service Date"
+                            isVehicleCategory -> "Service: $lastDate"
+                            lastDate.isBlank() -> "Last Date"
+                            else -> "Last: $lastDate"
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -783,7 +1137,12 @@ fun LogbookEditorSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
-                        text = if (nextDueDate.isBlank()) "Next Due Date" else "Due: $nextDueDate",
+                        text = when {
+                            isVehicleCategory && nextDueDate.isBlank() -> "Next Service"
+                            isVehicleCategory -> "Next: $nextDueDate"
+                            nextDueDate.isBlank() -> "Next Due Date"
+                            else -> "Due: $nextDueDate"
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -793,7 +1152,7 @@ fun LogbookEditorSheet(
             // Photo attachment controls
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Receipt / Warranty Photo (optional)",
+                    text = if (isVehicleCategory) "Service Invoice / Receipt Photo (optional)" else "Receipt / Warranty Photo (optional)",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -833,21 +1192,187 @@ fun LogbookEditorSheet(
                     previewBitmap?.let { bmp ->
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Attached photo preview",
-                            contentScale = ContentScale.Crop,
+                            contentDescription = "Attached invoice preview",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(150.dp)
+                                .heightIn(min = 120.dp, max = 340.dp)
                                 .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable { showFullViewer = true }
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.clickable { showFullViewer = true }
+                        ) {
+                            Icon(
+                                Icons.Rounded.ZoomIn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Tap to view full invoice",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    if (isVehicleCategory) {
+                        FilledTonalButton(
+                            onClick = { startInvoiceScan() },
+                            enabled = !isScanning,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isScanning) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Reading invoice…")
+                            } else {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Scan Invoice with AI")
+                            }
+                        }
+                    }
+
+                    scanMessage?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
                     }
+
                     TextButton(
                         onClick = {
                             pendingPhotoUri = null
                             removePhoto = true
+                            scanMessage = null
                         }
                     ) {
                         Text("Remove Photo", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+
+            if (isVehicleCategory) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Service Details",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = serviceMileage,
+                            onValueChange = { raw -> serviceMileage = raw.filter { it.isDigit() } },
+                            label = { Text("Mileage at Service (km)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = serviceCost,
+                            onValueChange = { serviceCost = it },
+                            label = { Text("Service Cost (R)") },
+                            prefix = { Text("R ") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = serviceProvider,
+                        onValueChange = { serviceProvider = it },
+                        label = { Text("Service Provider") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = invoiceNumber,
+                            onValueChange = { invoiceNumber = it },
+                            label = { Text("Invoice No.") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = nextServiceKm,
+                            onValueChange = { raw -> nextServiceKm = raw.filter { it.isDigit() } },
+                            label = { Text("Next Service at (km)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    TextButton(
+                        onClick = {
+                            val kmVal = serviceMileage.filter { it.isDigit() }.toIntOrNull()
+                            ServiceInvoiceParser.nextServiceKm(kmVal)?.let {
+                                nextServiceKm = it.toString()
+                            }
+                            ServiceInvoiceParser.nextServiceDate(lastDate)?.let {
+                                nextDueDate = it
+                                scheduleCalendarReminder = true
+                            }
+                        },
+                        enabled = serviceMileage.isNotBlank() || lastDate.isNotBlank()
+                    ) {
+                        Text("Set next service (+15,000 km / +12 months)")
+                    }
+
+                    val targetKmInt = nextServiceKm.filter { it.isDigit() }.toIntOrNull()
+                    if (targetKmInt != null || nextDueDate.isNotBlank()) {
+                        val kmPart = targetKmInt?.let { HouseholdHelpers.formatKm(it) }
+                        val datePart = nextDueDate.trim().ifBlank { null }
+                        val summary = listOfNotNull(kmPart, datePart?.let { "on $it" }).joinToString(" or ")
+                        Text(
+                            text = "Next service is due at $summary — whichever comes first.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (nextDueDate.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Remind me on Calendar",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Schedules a service reminder for $nextDueDate",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = scheduleCalendarReminder,
+                                onCheckedChange = { scheduleCalendarReminder = it }
+                            )
+                        }
                     }
                 }
             }
@@ -881,6 +1406,21 @@ fun LogbookEditorSheet(
                 }
                 Button(
                     onClick = {
+                        val parsedMileage = serviceMileage.filter { it.isDigit() }.toIntOrNull()
+                        val parsedNextKm = nextServiceKm.filter { it.isDigit() }.toIntOrNull()
+                        val parsedCost = serviceCost
+                            .replace(',', '.')
+                            .replace(" ", "")
+                            .removePrefix("R")
+                            .removePrefix("r")
+                            .toDoubleOrNull()
+                        val details = LogbookServiceDetails(
+                            serviceMileageKm = parsedMileage,
+                            serviceCost = parsedCost,
+                            serviceProvider = serviceProvider.trim().ifBlank { null },
+                            invoiceNumber = invoiceNumber.trim().ifBlank { null },
+                            nextServiceKm = parsedNextKm
+                        )
                         onSave(
                             category,
                             title.trim(),
@@ -892,7 +1432,9 @@ fun LogbookEditorSheet(
                             notes.trim().ifBlank { null },
                             isShared,
                             pendingPhotoUri,
-                            removePhoto
+                            removePhoto,
+                            details,
+                            scheduleCalendarReminder && isVehicleCategory && nextDueDate.isNotBlank()
                         )
                     },
                     enabled = title.isNotBlank(),
@@ -902,6 +1444,86 @@ fun LogbookEditorSheet(
                 }
             }
         }
+    }
+
+    if (showFullViewer) {
+        ZoomableInvoiceViewer(
+            bitmap = previewBitmap,
+            title = title.ifBlank { "Invoice Photo" },
+            onDismiss = { showFullViewer = false }
+        )
+    }
+
+    scanResult?.let { found ->
+        AlertDialog(
+            onDismissRequest = { scanResult = null },
+            title = { Text("We found these invoice details") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    found.serviceDate?.let {
+                        Text("• Service Date: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    found.mileageKm?.let {
+                        Text("• Mileage: ${HouseholdHelpers.formatKm(it)}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    found.totalCost?.let {
+                        Text("• Cost: ${ZarMoney.formatZar(it, alwaysShowCents = true)}", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    found.provider?.let {
+                        Text("• Provider: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    found.invoiceNumber?.let {
+                        Text("• Invoice No.: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    found.phone?.let {
+                        Text("• Phone: $it", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (found.nextServiceKm != null || found.nextServiceDate != null) {
+                        val nextParts = listOfNotNull(
+                            found.nextServiceKm?.let { HouseholdHelpers.formatKm(it) },
+                            found.nextServiceDate
+                        )
+                        Text(
+                            text = "Next service: ${nextParts.joinToString(" or ")} (whichever comes first)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        found.serviceDate?.let { lastDate = it }
+                        found.mileageKm?.let { serviceMileage = it.toString() }
+                        found.totalCost?.let { serviceCost = String.format(Locale.US, "%.2f", it) }
+                        found.provider?.let { serviceProvider = it }
+                        found.invoiceNumber?.let { invoiceNumber = it }
+                        if (contactPhone.isBlank() && !found.phone.isNullOrBlank()) {
+                            contactPhone = found.phone
+                        }
+                        found.nextServiceKm?.let { nextServiceKm = it.toString() }
+                        found.nextServiceDate?.let {
+                            nextDueDate = it
+                            scheduleCalendarReminder = true
+                        }
+                        if (title.isBlank()) {
+                            title = "Vehicle Service"
+                        }
+                        scanResult = null
+                    }
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { scanResult = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     pickDateField?.let { field ->
@@ -919,7 +1541,20 @@ fun LogbookEditorSheet(
                         val ms = datePickerState.selectedDateMillis
                         if (ms != null) {
                             val chosen = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate().toString()
-                            if (field == "last") lastDate = chosen else nextDueDate = chosen
+                            if (field == "last") {
+                                lastDate = chosen
+                                if (isVehicleCategory && nextDueDate.isBlank()) {
+                                    ServiceInvoiceParser.nextServiceDate(chosen)?.let {
+                                        nextDueDate = it
+                                        scheduleCalendarReminder = true
+                                    }
+                                }
+                            } else {
+                                nextDueDate = chosen
+                                if (isVehicleCategory) {
+                                    scheduleCalendarReminder = true
+                                }
+                            }
                         }
                         pickDateField = null
                     }

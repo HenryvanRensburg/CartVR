@@ -63,7 +63,7 @@ import com.cartvr.app.data.local.entity.TaskSubtaskEntity
         PinboardNoteEntity::class,
         CalendarSyncConfigEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class CartVrDatabase : RoomDatabase() {
@@ -532,6 +532,16 @@ abstract class CartVrDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE logbook_entries ADD COLUMN serviceMileageKm INTEGER")
+                db.execSQL("ALTER TABLE logbook_entries ADD COLUMN serviceCost REAL")
+                db.execSQL("ALTER TABLE logbook_entries ADD COLUMN serviceProvider TEXT")
+                db.execSQL("ALTER TABLE logbook_entries ADD COLUMN invoiceNumber TEXT")
+                db.execSQL("ALTER TABLE logbook_entries ADD COLUMN nextServiceKm INTEGER")
+            }
+        }
+
         fun getInstance(context: Context): CartVrDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -539,7 +549,7 @@ abstract class CartVrDatabase : RoomDatabase() {
                     CartVrDatabase::class.java,
                     "cartvr.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

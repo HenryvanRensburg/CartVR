@@ -10,6 +10,10 @@ import com.cartvr.app.data.calendar.GoogleCalendarAuthManager
 import com.cartvr.app.data.calendar.GoogleCalendarSyncEngine
 import com.cartvr.app.data.calendar.GoogleSyncSummary
 import com.cartvr.app.data.diagnostics.CrashLogger
+import com.cartvr.app.domain.HouseholdHelpers
+import com.cartvr.app.domain.LogbookCategory
+import com.cartvr.app.domain.LogbookServiceDetails
+import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.data.local.dao.CartVrDao
 import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao
@@ -4058,7 +4062,8 @@ class CartVrRepository(
         notes: String?,
         isShared: Boolean,
         newLocalPhotoUri: Uri? = null,
-        removePhoto: Boolean = false
+        removePhoto: Boolean = false,
+        service: LogbookServiceDetails = LogbookServiceDetails()
     ): LogbookEntryEntity? {
         val userId = currentUserId() ?: return null
         val householdId = prefs.householdId.first()
@@ -4094,6 +4099,12 @@ class CartVrRepository(
             }
         }
 
+        val cleanMileage = service.serviceMileageKm?.takeIf { it in 0..3_000_000 }
+        val cleanNextKm = service.nextServiceKm?.takeIf { it in 0..3_000_000 }
+        val cleanCost = service.serviceCost?.takeIf { it.isFinite() && it >= 0.0 }?.let { ZarMoney.roundZar(it) }
+        val cleanProvider = service.serviceProvider?.trim()?.ifBlank { null }
+        val cleanInvoiceNo = service.invoiceNumber?.trim()?.ifBlank { null }
+
         val entry = if (existing != null) {
             existing.copy(
                 category = category.trim().ifBlank { "home" },
@@ -4104,6 +4115,11 @@ class CartVrRepository(
                 lastDate = lastDate?.trim()?.ifBlank { null },
                 nextDueDate = nextDueDate?.trim()?.ifBlank { null },
                 notes = notes?.trim()?.ifBlank { null },
+                serviceMileageKm = cleanMileage,
+                serviceCost = cleanCost,
+                serviceProvider = cleanProvider,
+                invoiceNumber = cleanInvoiceNo,
+                nextServiceKm = cleanNextKm,
                 photoPath = nextPhotoPath,
                 photoPendingUpload = nextPendingUpload,
                 previousRemotePhotoPath = prevRemoteToDelete,
@@ -4126,6 +4142,11 @@ class CartVrRepository(
                 lastDate = lastDate?.trim()?.ifBlank { null },
                 nextDueDate = nextDueDate?.trim()?.ifBlank { null },
                 notes = notes?.trim()?.ifBlank { null },
+                serviceMileageKm = cleanMileage,
+                serviceCost = cleanCost,
+                serviceProvider = cleanProvider,
+                invoiceNumber = cleanInvoiceNo,
+                nextServiceKm = cleanNextKm,
                 photoPath = nextPhotoPath,
                 photoPendingUpload = nextPendingUpload,
                 previousRemotePhotoPath = prevRemoteToDelete,
@@ -4141,6 +4162,63 @@ class CartVrRepository(
         householdDao.upsertLogbookEntry(entry)
         scope.launch { syncAll() }
         return entry
+    }
+
+    suspend fun upsertServiceDueCalendarReminder(entry: LogbookEntryEntity): CalendarEventEntity? {
+        val dueIso = entry.nextDueDate?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val dueDate = runCatching { LocalDate.parse(dueIso) }.getOrNull() ?: return null
+        val isVehicle = entry.category.equals(LogbookCategory.VEHICLES.key, ignoreCase = true)
+
+        val eventTitle = if (isVehicle) "${entry.title} — Service Due" else "${entry.title} Due"
+        val legacyTitle = "${entry.title} Due"
+        val location = entry.serviceProvider?.takeIf { it.isNotBlank() }
+            ?: entry.subtitle?.takeIf { it.isNotBlank() }
+
+        val notesText = buildList {
+            if (isVehicle) {
+                val kmPart = entry.nextServiceKm?.let { HouseholdHelpers.formatKm(it) }
+                if (kmPart != null) {
+                    add("Next service due at $kmPart or on $dueIso (whichever comes first).")
+                } else {
+                    add("12-month service due on $dueIso.")
+                }
+            }
+            entry.lastDate?.takeIf { it.isNotBlank() }?.let { add("Previous service: $it") }
+            entry.invoiceNumber?.takeIf { it.isNotBlank() }?.let { add("Invoice: $it") }
+            entry.notes?.takeIf { it.isNotBlank() }?.let { add(it) }
+        }.joinToString("\n").ifBlank { null }
+
+        val defaultLead = prefs.defaultEventReminderMinutes.first()
+        val reminderMinutes = if (defaultLead >= 0) defaultLead else 1440
+
+        val zone = ZoneId.systemDefault()
+        val activeEvents = organizerDao.observeActiveCalendarEvents().first()
+        val existingMatch = activeEvents.firstOrNull { ev ->
+            val evDate = runCatching { Instant.parse(ev.startAt).atZone(zone).toLocalDate() }.getOrNull()
+            evDate == dueDate && (
+                ev.title.equals(eventTitle, ignoreCase = true) ||
+                    ev.title.equals(legacyTitle, ignoreCase = true)
+                )
+        }
+
+        return saveCalendarEvent(
+            existing = existingMatch,
+            title = eventTitle,
+            location = location,
+            notes = notesText,
+            date = dueDate,
+            isAllDay = true,
+            startTime = LocalTime.of(9, 0),
+            endTime = LocalTime.of(10, 0),
+            isShared = entry.isShared,
+            assignedMemberIds = existingMatch?.assignedMemberIdsCsv
+                ?.split(',')
+                ?.filter { it.isNotBlank() }
+                ?: emptyList(),
+            colorHex = existingMatch?.colorHex,
+            recurrenceRule = existingMatch?.recurrenceRule,
+            reminderMinutesBefore = reminderMinutes
+        )
     }
 
     suspend fun softDeleteLogbookEntry(entry: LogbookEntryEntity) {

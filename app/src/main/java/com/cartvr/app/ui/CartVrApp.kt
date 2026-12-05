@@ -1208,7 +1208,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         }
                     },
                     onDeleteChecklist = { viewModel.deleteChecklist(it) },
-                    onSaveLogbookEntry = { existingId, category, title, subtitle, refCode, phone, lastDate, dueDate, notes, isShared, newPhotoUri, removePhoto ->
+                    onSaveLogbookEntry = { existingId, category, title, subtitle, refCode, phone, lastDate, dueDate, notes, isShared, newPhotoUri, removePhoto, service, scheduleReminder ->
                         viewModel.saveLogbookEntry(
                             existingId = existingId,
                             category = category,
@@ -1221,7 +1221,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                             notes = notes,
                             isShared = isShared,
                             newLocalPhotoUri = newPhotoUri,
-                            removePhoto = removePhoto
+                            removePhoto = removePhoto,
+                            service = service,
+                            scheduleCalendarReminder = scheduleReminder
                         )
                     },
                     onDeleteLogbookEntry = { viewModel.deleteLogbookEntry(it) },

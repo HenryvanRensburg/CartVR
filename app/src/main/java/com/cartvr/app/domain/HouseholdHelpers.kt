@@ -65,4 +65,25 @@ object HouseholdHelpers {
         }
         return "https://wa.me/$normalized"
     }
+
+    fun formatKm(km: Int): String {
+        val raw = km.coerceAtLeast(0).toString()
+        if (raw.length <= 3) return "$raw km"
+        val sb = StringBuilder()
+        var count = 0
+        for (i in raw.length - 1 downTo 0) {
+            if (count > 0 && count % 3 == 0) sb.append(' ')
+            sb.append(raw[i])
+            count++
+        }
+        return "${sb.reverse()} km"
+    }
 }
+
+data class LogbookServiceDetails(
+    val serviceMileageKm: Int? = null,
+    val serviceCost: Double? = null,
+    val serviceProvider: String? = null,
+    val invoiceNumber: String? = null,
+    val nextServiceKm: Int? = null
+)

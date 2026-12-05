@@ -19,8 +19,10 @@ class LogbookPhotoManager(private val context: Context) {
 
     companion object {
         private const val BUCKET_NAME = "logbook-photos"
-        private const val MAX_EDGE_PX = 1600
-        private const val JPEG_QUALITY = 80
+        private const val MAX_EDGE_PX = 2560
+        private const val JPEG_QUALITY = 88
+        private const val FALLBACK_JPEG_QUALITY = 75
+        private const val MAX_UPLOAD_BYTES = 4_500_000
     }
 
     private val photosDir: File
@@ -74,9 +76,15 @@ class LogbookPhotoManager(private val context: Context) {
                 val oriented = applyExifOrientation(rawBitmap, orientation)
                 val scaled = scaleDownIfNeeded(oriented, MAX_EDGE_PX)
 
-                val outBytes = ByteArrayOutputStream().use { baos ->
+                var outBytes = ByteArrayOutputStream().use { baos ->
                     scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, baos)
                     baos.toByteArray()
+                }
+                if (outBytes.size > MAX_UPLOAD_BYTES) {
+                    outBytes = ByteArrayOutputStream().use { baos ->
+                        scaled.compress(Bitmap.CompressFormat.JPEG, FALLBACK_JPEG_QUALITY, baos)
+                        baos.toByteArray()
+                    }
                 }
                 if (scaled !== oriented) scaled.recycle()
                 if (oriented !== rawBitmap) oriented.recycle()

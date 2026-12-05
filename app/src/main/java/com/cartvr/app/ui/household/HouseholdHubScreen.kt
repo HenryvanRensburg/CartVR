@@ -32,6 +32,8 @@ import com.cartvr.app.data.local.entity.LogbookEntryEntity
 import com.cartvr.app.data.local.entity.PinboardNoteEntity
 import com.cartvr.app.data.local.entity.ReusableChecklistEntity
 import com.cartvr.app.data.local.entity.ReusableChecklistItemEntity
+import com.cartvr.app.domain.LogbookCategory
+import com.cartvr.app.domain.LogbookServiceDetails
 import java.io.File
 
 enum class HouseholdTab(val routeKey: String, val label: String) {
@@ -75,7 +77,9 @@ fun HouseholdHubScreen(
         notes: String?,
         isShared: Boolean,
         newLocalPhotoUri: Uri?,
-        removePhoto: Boolean
+        removePhoto: Boolean,
+        service: LogbookServiceDetails,
+        scheduleCalendarReminder: Boolean
     ) -> Unit,
     onDeleteLogbookEntry: (LogbookEntryEntity) -> Unit,
     onLoadLogbookPhoto: suspend (LogbookEntryEntity) -> File?,
@@ -102,6 +106,7 @@ fun HouseholdHubScreen(
 
     var showLogbookEditor by remember { mutableStateOf(false) }
     var editingLogbookEntry by remember { mutableStateOf<LogbookEntryEntity?>(null) }
+    var prefillVehicleEntry by remember { mutableStateOf<LogbookEntryEntity?>(null) }
 
     var showPinboardEditor by remember { mutableStateOf(false) }
     var editingPinboardNote by remember { mutableStateOf<PinboardNoteEntity?>(null) }
@@ -130,6 +135,7 @@ fun HouseholdHubScreen(
                         }
                         HouseholdTab.LOGBOOK -> {
                             editingLogbookEntry = null
+                            prefillVehicleEntry = null
                             showLogbookEditor = true
                         }
                         HouseholdTab.PINBOARD -> {
@@ -197,6 +203,12 @@ fun HouseholdHubScreen(
                         entries = logbookEntries,
                         onEditEntry = {
                             editingLogbookEntry = it
+                            prefillVehicleEntry = null
+                            showLogbookEditor = true
+                        },
+                        onLogNewVehicleService = { vehicleEntry ->
+                            editingLogbookEntry = null
+                            prefillVehicleEntry = vehicleEntry
                             showLogbookEditor = true
                         },
                         onDeleteEntry = onDeleteLogbookEntry,
@@ -237,15 +249,24 @@ fun HouseholdHubScreen(
     }
 
     if (showLogbookEditor) {
+        val existingVehicles = remember(logbookEntries) {
+            logbookEntries
+                .filter { it.category.equals(LogbookCategory.VEHICLES.key, ignoreCase = true) }
+                .sortedByDescending { it.lastDate ?: it.updatedAt }
+                .distinctBy { it.title.trim().lowercase() }
+        }
         LogbookEditorSheet(
             initialEntry = editingLogbookEntry,
+            prefillVehicle = prefillVehicleEntry,
+            existingVehicles = existingVehicles,
             onLoadPhoto = onLoadLogbookPhoto,
             onCreateCameraCaptureUri = onCreateCameraCaptureUri,
             onDismiss = {
                 showLogbookEditor = false
                 editingLogbookEntry = null
+                prefillVehicleEntry = null
             },
-            onSave = { category, title, subtitle, refCode, phone, lastDate, dueDate, notes, isShared, newPhotoUri, removePhoto ->
+            onSave = { category, title, subtitle, refCode, phone, lastDate, dueDate, notes, isShared, newPhotoUri, removePhoto, service, scheduleReminder ->
                 onSaveLogbookEntry(
                     editingLogbookEntry?.id,
                     category,
@@ -258,10 +279,13 @@ fun HouseholdHubScreen(
                     notes,
                     isShared,
                     newPhotoUri,
-                    removePhoto
+                    removePhoto,
+                    service,
+                    scheduleReminder
                 )
                 showLogbookEditor = false
                 editingLogbookEntry = null
+                prefillVehicleEntry = null
             }
         )
     }

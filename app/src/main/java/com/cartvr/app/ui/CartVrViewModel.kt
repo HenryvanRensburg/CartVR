@@ -34,6 +34,7 @@ import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
+import com.cartvr.app.domain.LogbookServiceDetails
 import com.cartvr.app.domain.ParsedItemInput
 import com.cartvr.app.domain.RecipeIngredientDraft
 import com.cartvr.app.domain.SmartItemParser
@@ -1522,7 +1523,9 @@ class CartVrViewModel(
         notes: String?,
         isShared: Boolean,
         newLocalPhotoUri: Uri? = null,
-        removePhoto: Boolean = false
+        removePhoto: Boolean = false,
+        service: LogbookServiceDetails = LogbookServiceDetails(),
+        scheduleCalendarReminder: Boolean = false
     ) {
         viewModelScope.launch {
             val saved = repository.saveLogbookEntry(
@@ -1537,10 +1540,20 @@ class CartVrViewModel(
                 notes = notes,
                 isShared = isShared,
                 newLocalPhotoUri = newLocalPhotoUri,
-                removePhoto = removePhoto
+                removePhoto = removePhoto,
+                service = service
             )
             if (saved != null) {
-                _statusBanner.value = "Saved \"${saved.title}\" to Logbook"
+                if (scheduleCalendarReminder && !saved.nextDueDate.isNullOrBlank()) {
+                    val event = repository.upsertServiceDueCalendarReminder(saved)
+                    _statusBanner.value = if (event != null) {
+                        "Saved \"${saved.title}\" & scheduled reminder for ${saved.nextDueDate}"
+                    } else {
+                        "Saved \"${saved.title}\" to Logbook"
+                    }
+                } else {
+                    _statusBanner.value = "Saved \"${saved.title}\" to Logbook"
+                }
             }
         }
     }
@@ -1560,24 +1573,11 @@ class CartVrViewModel(
 
     fun createCalendarEventFromLogbookDueDate(entry: LogbookEntryEntity) {
         val dueIso = entry.nextDueDate?.trim()?.takeIf { it.isNotEmpty() } ?: return
-        val dueDate = runCatching { LocalDate.parse(dueIso) }.getOrNull() ?: return
         viewModelScope.launch {
-            repository.saveCalendarEvent(
-                existing = null,
-                title = "${entry.title} Due",
-                location = entry.subtitle,
-                notes = entry.notes,
-                date = dueDate,
-                isAllDay = true,
-                startTime = LocalTime.of(9, 0),
-                endTime = LocalTime.of(10, 0),
-                isShared = entry.isShared,
-                assignedMemberIds = emptyList(),
-                colorHex = null,
-                recurrenceRule = null,
-                reminderMinutesBefore = prefs.defaultEventReminderMinutes.first()
-            )
-            _statusBanner.value = "Added \"${entry.title} Due\" on $dueIso"
+            val event = repository.upsertServiceDueCalendarReminder(entry)
+            if (event != null) {
+                _statusBanner.value = "Reminder set: \"${event.title}\" on $dueIso"
+            }
         }
     }
 
