@@ -26,7 +26,10 @@ object SupabaseProvider {
             defaultSerializer = KotlinXSerializer(json)
             install(Auth)
             install(Postgrest)
-            install(Realtime)
+            install(Realtime) {
+                disconnectOnNoSubscriptions = true
+                disconnectOnSessionLoss = true
+            }
             install(Storage)
         }
     }

@@ -109,8 +109,11 @@ import io.github.jan.supabase.realtime.realtime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -121,6 +124,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -214,6 +218,9 @@ class CartVrRepository(
     )
     private val syncMutex = Mutex()
     private val googleSyncMutex = Mutex()
+    private val realtimeMutex = Mutex()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val realtimeDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val random = SecureRandom()
     private val profileNameCache = ConcurrentHashMap<String, String>()
 
@@ -281,6 +288,7 @@ class CartVrRepository(
             .onEach { online ->
                 if (!online) {
                     _syncState.value = SyncState.OFFLINE
+                    scope.launch { closeRealtimeQuietly() }
                 } else if (supabase.auth.currentUserOrNull() != null) {
                     scope.launch {
                         syncAll()
@@ -297,11 +305,26 @@ class CartVrRepository(
         isAppInForeground || LiveSyncService.isRunning.value
 
     private suspend fun closeRealtimeQuietly() {
-        val prevChannel = realtimeChannel
-        realtimeChannel = null
-        realtimeJob?.cancel()
-        realtimeJob = null
-        runCatching { prevChannel?.unsubscribe() }
+        realtimeMutex.withLock {
+            closeRealtimeLocked()
+        }
+    }
+
+    private suspend fun closeRealtimeLocked() {
+        withContext(NonCancellable) {
+            val prevChannel = realtimeChannel
+            realtimeChannel = null
+            val prevJob = realtimeJob
+            realtimeJob = null
+            runCatching { prevJob?.cancelAndJoin() }
+            runCatching { prevChannel?.unsubscribe() }
+            runCatching {
+                if (prevChannel != null) {
+                    supabase.realtime.removeChannel(prevChannel)
+                }
+            }
+            runCatching { supabase.realtime.disconnect() }
+        }
     }
 
     fun setActiveOpenListId(listId: String?) {
@@ -1022,17 +1045,18 @@ class CartVrRepository(
     }
 
     suspend fun ensureRealtimeSubscribed(forceReconnect: Boolean = false) {
-        if (!shouldKeepRealtimeOpen() && !forceReconnect) return
-        if (!networkMonitor.refresh() || currentUserId() == null) return
-        if (realtimeChannel != null && !forceReconnect) return
+        realtimeMutex.withLock {
+            if (!shouldKeepRealtimeOpen() && !forceReconnect) return
+            if (!networkMonitor.refresh() || currentUserId() == null) return
+            if (realtimeChannel != null && !forceReconnect) return
 
-        if (forceReconnect) {
-            closeRealtimeQuietly()
-        }
+            if (forceReconnect) {
+                closeRealtimeLocked()
+            }
 
-        val subscribeResult = runCatching {
-            val channel = supabase.realtime.channel("cartvr-live")
-            realtimeChannel = channel
+            val subscribeResult = runCatching {
+                val channel = supabase.realtime.channel("cartvr-live")
+                realtimeChannel = channel
 
             val itemChanges = channel.postgresChangeFlow<PostgresAction>(schema = "public") {
                 table = "shopping_items"
@@ -1102,7 +1126,7 @@ class CartVrRepository(
             }
 
             realtimeJob?.cancel()
-            realtimeJob = scope.launch {
+            realtimeJob = scope.launch(realtimeDispatcher) {
                 collectRealtimeSafe("shopping_items") {
                     itemChanges.collect { action -> handleShoppingItemRealtime(action) }
                 }
@@ -1180,9 +1204,8 @@ class CartVrRepository(
                     CrashLogger.recordNonFatal(appContext, "Realtime.subscribe", err)
                 }
             }
-            realtimeJob?.cancel()
-            realtimeJob = null
-            realtimeChannel = null
+            closeRealtimeLocked()
+        }
         }
     }
 
