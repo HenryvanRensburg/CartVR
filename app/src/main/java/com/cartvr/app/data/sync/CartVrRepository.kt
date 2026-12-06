@@ -10,9 +10,16 @@ import com.cartvr.app.data.calendar.GoogleCalendarAuthManager
 import com.cartvr.app.data.calendar.GoogleCalendarSyncEngine
 import com.cartvr.app.data.calendar.GoogleSyncSummary
 import com.cartvr.app.data.diagnostics.CrashLogger
+import com.cartvr.app.data.ocr.InvoiceTextRecognizer
+import com.cartvr.app.data.recipe.AiMediaPartDto
+import com.cartvr.app.data.recipe.RecipeAiClient
+import com.cartvr.app.data.recipe.RecipeAiOutcome
+import com.cartvr.app.data.recipe.RecipeAiRequestDto
+import com.cartvr.app.data.recipe.RecipeMediaExtractor
 import com.cartvr.app.domain.HouseholdHelpers
 import com.cartvr.app.domain.LogbookCategory
 import com.cartvr.app.domain.LogbookServiceDetails
+import com.cartvr.app.domain.RecipeTextParser
 import com.cartvr.app.data.local.dao.CartVrDao
 import com.cartvr.app.data.local.dao.HouseholdDao
 import com.cartvr.app.data.local.dao.KitchenDao
@@ -211,6 +218,7 @@ class CartVrRepository(
     private val googleAuthManager = GoogleCalendarAuthManager()
     private val googleApiClient = GoogleCalendarApiClient()
     private val googleSyncEngine = GoogleCalendarSyncEngine(googleApiClient, organizerDao, householdDao, prefs)
+    private val recipeAiClient = RecipeAiClient()
     val photoManager: LogbookPhotoManager? = appContext?.let { LogbookPhotoManager(it) }
     private val scope = CoroutineScope(
         SupervisorJob() + Dispatchers.IO + CrashLogger.coroutineExceptionHandler("CartVrRepository") { appContext }
@@ -4576,5 +4584,98 @@ class CartVrRepository(
                 scope.launch { syncAll() }
             }
         }
+    }
+
+    suspend fun extractRecipeWithAi(
+        url: String?,
+        text: String?,
+        imageUris: List<Uri>,
+        videoUri: Uri?,
+        categories: List<CategoryEntity>,
+        history: List<ItemHistoryEntity>,
+        onProgress: (String) -> Unit = {}
+    ): RecipeAiOutcome {
+        val cleanUrl = url?.trim()?.ifBlank { null }
+        val cleanText = text?.trim()?.ifBlank { null }
+        val ctx = appContext
+
+        val imageParts = mutableListOf<AiMediaPartDto>()
+        var audioPart: AiMediaPartDto? = null
+
+        if (ctx != null && imageUris.isNotEmpty()) {
+            onProgress("Preparing ${imageUris.size.coerceAtMost(4)} screenshot(s)…")
+            val encodedImages = RecipeMediaExtractor.prepareImagesForAi(ctx, imageUris)
+            for (img in encodedImages) {
+                imageParts.add(AiMediaPartDto(img.mimeType, img.dataBase64))
+            }
+        }
+
+        if (ctx != null && videoUri != null) {
+            onProgress("Extracting video audio & keyframes…")
+            val videoPayload = RecipeMediaExtractor.prepareVideoForAi(ctx, videoUri)
+            val remainingSlots = (10 - imageParts.size).coerceAtLeast(0)
+            for (frame in videoPayload.keyframes.take(remainingSlots)) {
+                imageParts.add(AiMediaPartDto(frame.mimeType, frame.dataBase64))
+            }
+            videoPayload.audio?.let { audio ->
+                audioPart = AiMediaPartDto(audio.mimeType, audio.dataBase64)
+            }
+        }
+
+        val token = supabase.auth.currentSessionOrNull()?.accessToken
+        var aiErrorMessage: String? = null
+
+        if (networkMonitor.refresh() && !token.isNullOrBlank()) {
+            onProgress("Gemini AI is extracting the recipe…")
+            val request = RecipeAiRequestDto(
+                url = cleanUrl,
+                text = cleanText,
+                images = imageParts,
+                audio = audioPart,
+                availableCategories = categories.map { it.name }.filter { it.isNotBlank() }
+            )
+            val aiResult = recipeAiClient.extractRecipe(
+                accessToken = token,
+                request = request,
+                categories = categories,
+                history = history
+            )
+            if (aiResult.isSuccess) {
+                return aiResult.getOrThrow()
+            } else {
+                aiErrorMessage = aiResult.exceptionOrNull()?.message
+            }
+        } else if (!networkMonitor.isOnline.value) {
+            aiErrorMessage = "No internet connection."
+        } else {
+            aiErrorMessage = "Sign in to your household account to use AI recipe extraction."
+        }
+
+        // Offline / fallback extraction for text or screenshots
+        if (cleanText != null && !cleanText.matches(Regex("""^https?://\S+$""", RegexOption.IGNORE_CASE))) {
+            onProgress("Using offline recipe parser…")
+            val draft = RecipeTextParser.parse(cleanText, categories, history)
+            val note = aiErrorMessage?.let { "Offline parser used ($it)" } ?: "Offline parser used"
+            return RecipeAiOutcome.Success(draft = draft, usedAi = false, infoBanner = note)
+        }
+
+        if (ctx != null && imageUris.isNotEmpty()) {
+            onProgress("Reading screenshot text offline…")
+            val ocrParts = mutableListOf<String>()
+            for (uri in imageUris.take(4)) {
+                val read = InvoiceTextRecognizer.readText(ctx, uri)
+                if (!read.isNullOrBlank()) ocrParts.add(read)
+            }
+            val combinedOcr = ocrParts.joinToString("\n")
+            if (combinedOcr.isNotBlank()) {
+                val draft = RecipeTextParser.parse(combinedOcr, categories, history)
+                val note = aiErrorMessage?.let { "Offline screenshot OCR used ($it)" } ?: "Offline screenshot OCR used"
+                return RecipeAiOutcome.Success(draft = draft, usedAi = false, infoBanner = note)
+            }
+        }
+
+        return RecipeAiOutcome.Failure(
+            aiErrorMessage ?: "Couldn't extract recipe. Connect to the internet or paste the recipe text."
+        )
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material.icons.rounded.TaskAlt
@@ -39,6 +40,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cartvr.app.data.local.entity.CategoryEntity
 import com.cartvr.app.data.local.entity.ItemHistoryEntity
+import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
@@ -62,6 +65,7 @@ import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedItemInput
 import com.cartvr.app.domain.ParsedRecipeDraft
 import com.cartvr.app.domain.RECIPE_CATEGORIES
+import com.cartvr.app.domain.RecipeIngredientDraft
 import com.cartvr.app.domain.RecipeTextParser
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.TextImportParser
@@ -85,6 +89,7 @@ fun ShareImportSheet(
     sharedText: String,
     shoppingLists: List<ShoppingListEntity>,
     initialShoppingListId: String? = null,
+    pantryItems: List<PantryItemEntity> = emptyList(),
     categories: List<CategoryEntity>,
     history: List<ItemHistoryEntity>,
     taskLists: List<TaskListEntity>,
@@ -92,7 +97,14 @@ fun ShareImportSheet(
     onDismiss: () -> Unit,
     onImportToShoppingList: (listId: String, items: List<ParsedItemInput>) -> Unit,
     onImportToTasks: (taskListId: String, parentTaskId: String?, titles: List<String>) -> Unit,
-    onSaveImportedRecipe: (ParsedRecipeDraft) -> Unit = {},
+    onEnhanceRecipeWithAi: (String) -> Unit = {},
+    onSaveImportedRecipeAndList: (
+        draft: ParsedRecipeDraft,
+        addToShoppingList: Boolean,
+        createNewList: Boolean,
+        targetListId: String?,
+        selectedIngredients: List<RecipeIngredientDraft>
+    ) -> Unit = { _, _, _, _, _ -> },
     onReviewRecipeInEditor: (ParsedRecipeDraft) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -118,6 +130,15 @@ fun ShareImportSheet(
     }
     var recipeTitle by remember(sharedText) { mutableStateOf(parsedRecipeBase.title) }
     var recipeCategory by remember(sharedText) { mutableStateOf(parsedRecipeBase.category) }
+    var recipeAddToList by remember(sharedText) { mutableStateOf(parsedRecipeBase.ingredients.isNotEmpty()) }
+    var recipeCreateNewList by remember(sharedText, shoppingLists) { mutableStateOf(shoppingLists.isEmpty()) }
+    val recipeIngredientChecked = remember(sharedText, parsedRecipeBase) {
+        mutableStateListOf<Boolean>().apply {
+            for (ing in parsedRecipeBase.ingredients) {
+                add(MealPlannerEngine.findPantryMatch("", ing.name, pantryItems) == null)
+            }
+        }
+    }
 
     val rows = remember(sharedText) {
         mutableStateListOf<EditableImportRow>().apply {
@@ -225,16 +246,29 @@ fun ShareImportSheet(
                     }
                 }
 
-                Text(
-                    text = "${parsedRecipeBase.ingredients.size} ingredients • ${parsedRecipeBase.steps.size} steps • ${parsedRecipeBase.cookMinutes}m cook",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${parsedRecipeBase.ingredients.size} ingredients • ${parsedRecipeBase.steps.size} steps • ${parsedRecipeBase.cookMinutes}m cook",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    TextButton(
+                        onClick = { onEnhanceRecipeWithAi(sharedText) }
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Use AI")
+                    }
+                }
 
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 280.dp),
+                        .heightIn(max = 220.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (parsedRecipeBase.ingredients.isNotEmpty()) {
@@ -248,6 +282,9 @@ fun ShareImportSheet(
                         items(parsedRecipeBase.ingredients.size) { idx ->
                             val ing = parsedRecipeBase.ingredients[idx]
                             val qtyLabel = MealPlannerEngine.formatQuantity(ing.quantity, ing.unit, ing.quantityText)
+                            val pantryMatch = remember(ing.name, pantryItems) {
+                                MealPlannerEngine.findPantryMatch("", ing.name, pantryItems)
+                            }
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -256,21 +293,34 @@ fun ShareImportSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = listOfNotNull(qtyLabel, ing.name).joinToString(" "),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.weight(1f)
+                                    Checkbox(
+                                        checked = recipeIngredientChecked.getOrElse(idx) { true },
+                                        onCheckedChange = { isChecked ->
+                                            if (idx < recipeIngredientChecked.size) {
+                                                recipeIngredientChecked[idx] = isChecked
+                                            }
+                                        }
                                     )
-                                    ing.categoryName?.let { aisle ->
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = aisle,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = listOfNotNull(qtyLabel, ing.name).joinToString(" "),
+                                            style = MaterialTheme.typography.bodyMedium
                                         )
+                                        val sub = listOfNotNull(ing.categoryName, pantryMatch?.badgeText()).joinToString(" • ")
+                                        if (sub.isNotEmpty()) {
+                                            Text(
+                                                text = sub,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (pantryMatch != null) {
+                                                    MaterialTheme.colorScheme.tertiary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -301,10 +351,56 @@ fun ShareImportSheet(
                     }
                 }
 
+                if (parsedRecipeBase.ingredients.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Also add to Shopping List",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Switch(
+                            checked = recipeAddToList,
+                            onCheckedChange = { recipeAddToList = it }
+                        )
+                    }
+                    if (recipeAddToList) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val newListLabel = recipeTitle.trim().ifBlank { "Recipe List" }
+                            FilterChip(
+                                selected = recipeCreateNewList,
+                                onClick = { recipeCreateNewList = true },
+                                label = { Text("+ New: \"$newListLabel\"", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                            shoppingLists.forEach { list ->
+                                FilterChip(
+                                    selected = !recipeCreateNewList && selectedShoppingListId == list.id,
+                                    onClick = {
+                                        recipeCreateNewList = false
+                                        selectedShoppingListId = list.id
+                                    },
+                                    label = { Text(list.name, maxLines = 1) }
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val finalDraft = parsedRecipeBase.copy(
                     title = recipeTitle.trim().ifBlank { "Imported Recipe" },
                     category = recipeCategory
                 )
+                val chosenRecipeIngredients = parsedRecipeBase.ingredients.filterIndexed { idx, _ ->
+                    recipeIngredientChecked.getOrElse(idx) { true }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -322,13 +418,22 @@ fun ShareImportSheet(
                     }
                     Button(
                         onClick = {
-                            onSaveImportedRecipe(finalDraft)
+                            onSaveImportedRecipeAndList(
+                                finalDraft,
+                                recipeAddToList && chosenRecipeIngredients.isNotEmpty(),
+                                recipeCreateNewList || shoppingLists.isEmpty(),
+                                selectedShoppingListId.ifBlank { null },
+                                chosenRecipeIngredients
+                            )
                             onDismiss()
                         },
                         enabled = recipeTitle.isNotBlank(),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1.2f)
                     ) {
-                        Text("Save Recipe")
+                        Text(
+                            if (recipeAddToList && chosenRecipeIngredients.isNotEmpty()) "Save & Add to List" else "Save Recipe",
+                            maxLines = 1
+                        )
                     }
                 }
             } else {

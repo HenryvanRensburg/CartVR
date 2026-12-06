@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.cartvr.app.CartVRApplication
 import com.cartvr.app.data.calendar.GoogleAuthOutcome
 import com.cartvr.app.data.calendar.GoogleCalendarAuthManager
+import com.cartvr.app.data.recipe.RecipeAiOutcome
 import com.cartvr.app.data.local.entity.CalendarEventEntity
 import com.cartvr.app.data.local.entity.CalendarSyncConfigEntity
 import com.cartvr.app.data.local.entity.CategoryEntity
@@ -35,7 +36,9 @@ import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
 import com.cartvr.app.domain.LogbookServiceDetails
+import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedItemInput
+import com.cartvr.app.domain.ParsedRecipeDraft
 import com.cartvr.app.domain.RecipeIngredientDraft
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.VoiceParsedItem
@@ -522,8 +525,18 @@ class CartVrViewModel(
     private val _scannedBarcodeResult = MutableStateFlow<BarcodeLookupResult?>(null)
     val scannedBarcodeResult: StateFlow<BarcodeLookupResult?> = _scannedBarcodeResult.asStateFlow()
 
+    data class IncomingSharedRecipePayload(
+        val url: String? = null,
+        val text: String? = null,
+        val imageUris: List<Uri> = emptyList(),
+        val videoUri: Uri? = null
+    )
+
     private val _pendingSharedText = MutableStateFlow<String?>(null)
     val pendingSharedText: StateFlow<String?> = _pendingSharedText.asStateFlow()
+
+    private val _pendingSharedRecipe = MutableStateFlow<IncomingSharedRecipePayload?>(null)
+    val pendingSharedRecipe: StateFlow<IncomingSharedRecipePayload?> = _pendingSharedRecipe.asStateFlow()
 
     private val _pendingQuickAddEvent = MutableStateFlow(false)
     val pendingQuickAddEvent: StateFlow<Boolean> = _pendingQuickAddEvent.asStateFlow()
@@ -825,13 +838,147 @@ class CartVrViewModel(
 
     fun handleIncomingSharedText(rawText: String) {
         val cleaned = rawText.trim()
-        if (cleaned.isNotEmpty()) {
-            _pendingSharedText.value = cleaned
+        if (cleaned.isEmpty()) return
+        val singleUrlRegex = Regex("""^https?://\S+$""", RegexOption.IGNORE_CASE)
+        if (singleUrlRegex.matches(cleaned)) {
+            _pendingSharedRecipe.value = IncomingSharedRecipePayload(url = cleaned)
+            return
         }
+        val lines = cleaned.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val extractedUrl = lines.firstOrNull { singleUrlRegex.matches(it) }
+        val nonUrlLines = lines.filterNot { singleUrlRegex.matches(it) }
+        if (extractedUrl != null && nonUrlLines.size <= 1 &&
+            (extractedUrl.contains("facebook.com", ignoreCase = true) ||
+                extractedUrl.contains("fb.watch", ignoreCase = true) ||
+                extractedUrl.contains("fb.com", ignoreCase = true) ||
+                extractedUrl.contains("instagram.com", ignoreCase = true) ||
+                extractedUrl.contains("recipe", ignoreCase = true))
+        ) {
+            _pendingSharedRecipe.value = IncomingSharedRecipePayload(
+                url = extractedUrl,
+                text = nonUrlLines.joinToString("\n").ifBlank { null }
+            )
+            return
+        }
+        _pendingSharedText.value = cleaned
     }
 
     fun consumePendingSharedText() {
         _pendingSharedText.value = null
+    }
+
+    fun handleIncomingSharedMedia(imageUris: List<Uri>, videoUri: Uri?) {
+        if (imageUris.isEmpty() && videoUri == null) return
+        _pendingSharedRecipe.value = IncomingSharedRecipePayload(
+            imageUris = imageUris,
+            videoUri = videoUri
+        )
+    }
+
+    fun consumePendingSharedRecipe() {
+        _pendingSharedRecipe.value = null
+    }
+
+    fun openRecipeImportWithText(rawText: String) {
+        val cleaned = rawText.trim()
+        if (cleaned.isNotEmpty()) {
+            _pendingSharedRecipe.value = IncomingSharedRecipePayload(text = cleaned)
+        }
+    }
+
+    suspend fun extractRecipeWithAi(
+        url: String?,
+        text: String?,
+        imageUris: List<Uri>,
+        videoUri: Uri?,
+        onProgress: (String) -> Unit = {}
+    ): RecipeAiOutcome {
+        val currentCategories = categories.first()
+        val currentHistory = itemHistory.first()
+        return repository.extractRecipeWithAi(
+            url = url,
+            text = text,
+            imageUris = imageUris,
+            videoUri = videoUri,
+            categories = currentCategories,
+            history = currentHistory,
+            onProgress = onProgress
+        )
+    }
+
+    fun saveRecipeAndShoppingList(
+        draft: ParsedRecipeDraft,
+        addToShoppingList: Boolean,
+        createNewList: Boolean,
+        targetListId: String?,
+        selectedIngredients: List<RecipeIngredientDraft>,
+        onCompleted: (RecipeEntity, String?) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val saved = repository.saveRecipe(
+                existingId = null,
+                title = draft.title,
+                category = draft.category,
+                tagsCsv = "",
+                servings = draft.servings,
+                prepMinutes = draft.prepMinutes,
+                cookMinutes = draft.cookMinutes,
+                steps = draft.steps,
+                notes = draft.notes,
+                isShared = true,
+                ingredients = draft.ingredients
+            ) ?: return@launch
+
+            var resolvedListId: String? = null
+            if (addToShoppingList && selectedIngredients.isNotEmpty()) {
+                resolvedListId = if (createNewList) {
+                    repository.createList(
+                        name = saved.title.take(40),
+                        iconKey = "cart",
+                        colorHex = "#0D9488",
+                        isShared = true
+                    )?.id
+                } else {
+                    targetListId
+                }
+
+                if (!resolvedListId.isNullOrBlank()) {
+                    val cats = categories.first()
+                    val hist = itemHistory.first()
+                    val mappedItems = selectedIngredients.mapNotNull { ing ->
+                        val cleanName = ing.name.trim()
+                        if (cleanName.isEmpty()) return@mapNotNull null
+                        val qtyNote = MealPlannerEngine.formatQuantity(
+                            quantity = ing.quantity,
+                            unit = ing.unit,
+                            quantityText = ing.quantityText
+                        )?.trim()?.ifBlank { null }
+                        val catId = ing.categoryName?.let { hintName ->
+                            cats.firstOrNull { it.name.equals(hintName, ignoreCase = true) }?.id
+                        } ?: SmartItemParser.parse(cleanName, cats, hist).suggestedCategoryId
+
+                        ParsedItemInput(
+                            name = cleanName,
+                            quantity = 1,
+                            note = qtyNote,
+                            suggestedCategoryId = catId
+                        )
+                    }
+                    if (mappedItems.isNotEmpty()) {
+                        val summary = repository.addImportedShoppingItems(resolvedListId, mappedItems)
+                        _statusBanner.value = "Saved \"${saved.title}\" • ${summary.formatMessage()}"
+                    } else {
+                        _statusBanner.value = "Saved recipe \"${saved.title}\""
+                    }
+                } else {
+                    _statusBanner.value = "Saved recipe \"${saved.title}\""
+                }
+            } else {
+                _statusBanner.value = "Saved recipe \"${saved.title}\""
+            }
+
+            onCompleted(saved, resolvedListId)
+        }
     }
 
     fun openQuickAddFromWidget() {

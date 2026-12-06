@@ -253,6 +253,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     val googleConsentIntent by viewModel.googleConsentIntent.collectAsStateWithLifecycle()
     val actionableBanner by viewModel.actionableBanner.collectAsStateWithLifecycle()
     val pendingSharedText by viewModel.pendingSharedText.collectAsStateWithLifecycle()
+    val pendingSharedRecipe by viewModel.pendingSharedRecipe.collectAsStateWithLifecycle()
     val pendingQuickAddEvent by viewModel.pendingQuickAddEvent.collectAsStateWithLifecycle()
     val pendingScannerListId by viewModel.pendingScannerListId.collectAsStateWithLifecycle()
 
@@ -1623,6 +1624,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             sharedText = sharedText,
             shoppingLists = lists,
             initialShoppingListId = shareImportInitialListId,
+            pantryItems = pantryItems,
             categories = categories,
             history = history,
             taskLists = taskLists,
@@ -1637,21 +1639,24 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
             onImportToTasks = { taskListId, parentTaskId, titles ->
                 viewModel.importSharedTasks(taskListId, parentTaskId, titles)
             },
-            onSaveImportedRecipe = { draft ->
-                viewModel.saveRecipe(
-                    existingId = null,
-                    title = draft.title,
-                    category = draft.category,
-                    tagsCsv = "",
-                    servings = draft.servings,
-                    prepMinutes = draft.prepMinutes,
-                    cookMinutes = draft.cookMinutes,
-                    steps = draft.steps,
-                    notes = draft.notes,
-                    isShared = true,
-                    ingredients = draft.ingredients
-                ) { saved ->
-                    navController.navigate("recipe/${saved.id}")
+            onEnhanceRecipeWithAi = { raw ->
+                shareImportInitialListId = null
+                viewModel.consumePendingSharedText()
+                viewModel.openRecipeImportWithText(raw)
+            },
+            onSaveImportedRecipeAndList = { draft, addToList, createNew, listId, chosenIngredients ->
+                viewModel.saveRecipeAndShoppingList(
+                    draft = draft,
+                    addToShoppingList = addToList,
+                    createNewList = createNew,
+                    targetListId = listId,
+                    selectedIngredients = chosenIngredients
+                ) { saved, targetId ->
+                    if (!targetId.isNullOrBlank()) {
+                        navController.navigate("list/$targetId")
+                    } else {
+                        navController.navigate("recipe/${saved.id}")
+                    }
                 }
             },
             onReviewRecipeInEditor = { draft ->
@@ -1788,16 +1793,43 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         )
     }
 
-    if (showRecipeImportSheet) {
+    if (showRecipeImportSheet || pendingSharedRecipe != null) {
         RecipeImportSheet(
+            initialPayload = pendingSharedRecipe,
+            shoppingLists = lists,
+            pantryItems = pantryItems,
             categories = categories,
             history = history,
-            onDismiss = { showRecipeImportSheet = false },
-            onParsed = { draft ->
+            onExtractWithAi = { url, text, imageUris, videoUri, onProgress ->
+                viewModel.extractRecipeWithAi(url, text, imageUris, videoUri, onProgress)
+            },
+            onDismiss = {
+                showRecipeImportSheet = false
+                viewModel.consumePendingSharedRecipe()
+            },
+            onReviewInEditor = { draft ->
                 editingRecipe = null
                 pendingRecipeDraft = draft
                 showRecipeImportSheet = false
+                viewModel.consumePendingSharedRecipe()
                 showRecipeEditorSheet = true
+            },
+            onSaveRecipeAndList = { draft, addToList, createNew, listId, chosenIngredients ->
+                showRecipeImportSheet = false
+                viewModel.consumePendingSharedRecipe()
+                viewModel.saveRecipeAndShoppingList(
+                    draft = draft,
+                    addToShoppingList = addToList,
+                    createNewList = createNew,
+                    targetListId = listId,
+                    selectedIngredients = chosenIngredients
+                ) { saved, targetId ->
+                    if (!targetId.isNullOrBlank()) {
+                        navController.navigate("list/$targetId")
+                    } else {
+                        navController.navigate("recipe/${saved.id}")
+                    }
+                }
             }
         )
     }

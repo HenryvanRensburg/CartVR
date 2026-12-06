@@ -2,6 +2,7 @@ package com.cartvr.app
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -53,6 +54,36 @@ class MainActivity : ComponentActivity() {
             intent.action = null
             if (!sharedText.isNullOrBlank()) {
                 viewModel.handleIncomingSharedText(sharedText)
+            }
+            return
+        }
+
+        if (Intent.ACTION_SEND == intent.action && intent.type?.startsWith("image/") == true) {
+            val streamUri = readSharedUri(intent)
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.action = null
+            if (streamUri != null) {
+                viewModel.handleIncomingSharedMedia(imageUris = listOf(streamUri), videoUri = null)
+            }
+            return
+        }
+
+        if (Intent.ACTION_SEND_MULTIPLE == intent.action && intent.type?.startsWith("image/") == true) {
+            val streamUris = readSharedUriList(intent)
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.action = null
+            if (streamUris.isNotEmpty()) {
+                viewModel.handleIncomingSharedMedia(imageUris = streamUris, videoUri = null)
+            }
+            return
+        }
+
+        if (Intent.ACTION_SEND == intent.action && intent.type?.startsWith("video/") == true) {
+            val videoUri = readSharedUri(intent)
+            intent.removeExtra(Intent.EXTRA_STREAM)
+            intent.action = null
+            if (videoUri != null) {
+                viewModel.handleIncomingSharedMedia(imageUris = emptyList(), videoUri = videoUri)
             }
             return
         }
@@ -125,4 +156,20 @@ class MainActivity : ComponentActivity() {
             viewModel.handleIncomingShareCode(code)
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun readSharedUri(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun readSharedUriList(intent: Intent): List<Uri> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        } else {
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+        }
 }
