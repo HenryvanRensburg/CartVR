@@ -959,8 +959,8 @@ class CartVrViewModel(
 
                         ParsedItemInput(
                             name = cleanName,
-                            quantity = 1,
-                            note = qtyNote,
+                            quantity = qtyNote,
+                            note = null,
                             suggestedCategoryId = catId
                         )
                     }
