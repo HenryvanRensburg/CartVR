@@ -262,6 +262,15 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         ZarMoney.sumZar(groceryTrips.filter { it.tripDate.startsWith(currentMonthPrefix) }.map { it.totalAmount })
     }
     val lowPantryCount = remember(pantryItems) { pantryItems.count { it.isLowOrEmpty() } }
+    val expiringPantryCount = remember(pantryItems) {
+        val cutoff = LocalDate.now().plusDays(5).toString()
+        pantryItems.count {
+            it.deletedAt == null &&
+                it.quantity > 0.0 &&
+                !it.expiryDate.isNullOrBlank() &&
+                it.expiryDate <= cutoff
+        }
+    }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -728,6 +737,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     monthlyBudget = monthlyGroceryBudget,
                     showItemPrices = showItemPrices,
                     lowPantryCount = lowPantryCount,
+                    expiringPantryCount = expiringPantryCount,
+                    loyaltyCards = loyaltyCards,
+                    logbookEntries = logbookEntries,
                     onToggleTheme = { isDark -> viewModel.toggleQuickTheme(isDark) },
                     onSyncClick = { viewModel.syncNow() },
                     onOpenShoppingTab = { navigateToTopTab(TopTab.SHOPPING) },
@@ -736,6 +748,15 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                     onOpenPantryTab = {
                         selectedShoppingSubTab = ShoppingSubTab.PANTRY
                         navigateToTopTab(TopTab.SHOPPING)
+                    },
+                    onOpenLoyaltyWallet = { navController.navigate("loyalty_cards") },
+                    onQuickAddShoppingItem = { showQuickAddShoppingDialog = true },
+                    onOpenAiRecipeImport = { showRecipeImportSheet = true },
+                    onQuickAddTask = {
+                        editingTask = null
+                        taskEditorFolderId = taskLists.firstOrNull()?.id.orEmpty()
+                        taskEditorInitialStatus = "todo"
+                        showTaskEditorSheet = true
                     },
                     onOpenTasksTab = { navigateToTopTab(TopTab.TASKS) },
                     onToggleTaskDone = { task ->
