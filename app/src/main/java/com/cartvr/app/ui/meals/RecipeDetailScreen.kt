@@ -1,5 +1,7 @@
 package com.cartvr.app.ui.meals
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +22,9 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.ShoppingCart
@@ -53,6 +57,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -62,6 +67,7 @@ import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.RecipeEntity
 import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.domain.MealPlannerEngine
+import com.cartvr.app.domain.RecipeSourceLink
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,8 +79,10 @@ fun RecipeDetailScreen(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onPlanMeal: (RecipeEntity, Int) -> Unit,
-    onSendMissingToList: (RecipeEntity, Int) -> Unit
+    onSendMissingToList: (RecipeEntity, Int) -> Unit,
+    onOpenInBrowser: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
     var isCookingMode by remember(recipe.id) { mutableStateOf(false) }
     val view = LocalView.current
     DisposableEffect(view, isCookingMode) {
@@ -93,6 +101,8 @@ fun RecipeDetailScreen(
     val steps = remember(recipe.stepsJson) {
         MealPlannerEngine.decodeStepsJson(recipe.stepsJson)
     }
+    val sourceUrl = remember(recipe.notes) { RecipeSourceLink.extractUrl(recipe.notes) }
+    val plainNotes = remember(recipe.notes) { RecipeSourceLink.stripSourceLine(recipe.notes) }
     val checkedSteps = remember(recipe.id, steps.size) { mutableStateMapOf<Int, Boolean>() }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -196,6 +206,43 @@ fun RecipeDetailScreen(
                             checked = isCookingMode,
                             onCheckedChange = { isCookingMode = it }
                         )
+                    }
+                }
+            }
+
+            // Watch Original Video / Source Link (always reachable, including in Cooking Mode)
+            if (sourceUrl != null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(sourceUrl))
+                                runCatching { context.startActivity(intent) }
+                                    .onFailure { onOpenInBrowser(sourceUrl) }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.PlayCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(RecipeSourceLink.sourceLabel(sourceUrl), maxLines = 1)
+                        }
+                        FilledTonalIconButton(
+                            onClick = { onOpenInBrowser(sourceUrl) }
+                        ) {
+                            Icon(
+                                Icons.Rounded.OpenInBrowser,
+                                contentDescription = "Open in CartVR Browser"
+                            )
+                        }
                     }
                 }
             }
@@ -529,7 +576,7 @@ fun RecipeDetailScreen(
                 }
             }
 
-            if (!recipe.notes.isNullOrBlank()) {
+            if (plainNotes.isNotBlank()) {
                 item {
                     Card(
                         shape = RoundedCornerShape(18.dp),
@@ -547,7 +594,7 @@ fun RecipeDetailScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = recipe.notes,
+                                text = plainNotes,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

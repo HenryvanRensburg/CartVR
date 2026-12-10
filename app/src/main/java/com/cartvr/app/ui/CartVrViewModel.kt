@@ -924,7 +924,7 @@ class CartVrViewModel(
                 prepMinutes = draft.prepMinutes,
                 cookMinutes = draft.cookMinutes,
                 steps = draft.steps,
-                notes = draft.notes,
+                notes = com.cartvr.app.domain.RecipeSourceLink.mergeNotes(draft.notes, draft.sourceUrl),
                 isShared = true,
                 ingredients = draft.ingredients
             ) ?: return@launch

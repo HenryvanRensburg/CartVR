@@ -70,6 +70,7 @@ import com.cartvr.app.data.local.entity.TaskSubtaskEntity
 import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.sync.SyncState
 import com.cartvr.app.ui.calendar.CalendarScreen
+import com.cartvr.app.ui.components.CompletedSectionHeader
 import com.cartvr.app.ui.components.ListVisuals
 import com.cartvr.app.ui.components.SyncStatusPill
 import com.cartvr.app.ui.list.ListDetailScreen
@@ -137,6 +138,7 @@ fun KidsModeShell(
     val openChores = remember(myChores) { myChores.filter { it.status != "done" } }
     val doneChores = remember(myChores) { myChores.filter { it.status == "done" } }
     val subtasksByTask = remember(subtasks) { subtasks.groupBy { it.taskId } }
+    var completedChoresExpanded by remember { mutableStateOf(false) }
 
     val kidShoppingLists = remember(lists, listMembers, currentUserId, isAdminPreview) {
         if (isAdminPreview) {
@@ -363,21 +365,22 @@ fun KidsModeShell(
                             }
 
                             if (doneChores.isNotEmpty()) {
-                                item {
-                                    Text(
-                                        text = "Completed (${doneChores.size})",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                item(key = "kids_completed_header") {
+                                    CompletedSectionHeader(
+                                        count = doneChores.size,
+                                        expanded = completedChoresExpanded,
+                                        onToggle = { completedChoresExpanded = !completedChoresExpanded }
                                     )
                                 }
-                                items(doneChores, key = { "done_${it.id}" }) { task ->
-                                    KidChoreCard(
-                                        task = task,
-                                        subtasks = subtasksByTask[task.id].orEmpty(),
-                                        onToggleTask = { onToggleTaskDone(task) },
-                                        onToggleSubtask = onToggleSubtask
-                                    )
+                                if (completedChoresExpanded) {
+                                    items(doneChores, key = { "done_${it.id}" }) { task ->
+                                        KidChoreCard(
+                                            task = task,
+                                            subtasks = subtasksByTask[task.id].orEmpty(),
+                                            onToggleTask = { onToggleTaskDone(task) },
+                                            onToggleSubtask = onToggleSubtask
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -553,7 +556,9 @@ private fun KidChoreCard(
                 }
             }
             if (subtasks.isNotEmpty()) {
-                subtasks.sortedBy { it.sortOrder }.forEach { sub ->
+                subtasks.sortedWith(
+                    compareBy<TaskSubtaskEntity> { it.isCompleted }.thenBy { it.sortOrder }
+                ).forEach { sub ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

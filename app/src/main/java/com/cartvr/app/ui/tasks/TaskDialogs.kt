@@ -80,6 +80,7 @@ import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
 import com.cartvr.app.domain.TaskRecurrence
+import com.cartvr.app.ui.components.CompletedSectionHeader
 import com.cartvr.app.ui.components.ListVisuals
 import java.time.Instant
 import java.time.LocalDate
@@ -689,20 +690,23 @@ fun TaskEditorSheet(
                 )
 
                 if (editingTask != null) {
-                    existingSubtasks.forEach { sub ->
+                    val openSubtasks = existingSubtasks.filter { !it.isCompleted }
+                    val doneSubtasks = existingSubtasks.filter { it.isCompleted }
+                    var completedSubtasksExpanded by remember(editingTask.id) { mutableStateOf(false) }
+
+                    openSubtasks.forEach { sub ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
-                                checked = sub.isCompleted,
+                                checked = false,
                                 onCheckedChange = { onToggleSubtask(sub) }
                             )
                             Text(
                                 text = sub.title,
                                 style = MaterialTheme.typography.bodyMedium,
-                                textDecoration = if (sub.isCompleted) TextDecoration.LineThrough else TextDecoration.None,
-                                color = if (sub.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(onClick = { onDeleteSubtask(sub) }) {
@@ -711,6 +715,41 @@ fun TaskEditorSheet(
                                     contentDescription = "Remove subtask",
                                     modifier = Modifier.size(18.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    if (doneSubtasks.isNotEmpty()) {
+                        CompletedSectionHeader(
+                            count = doneSubtasks.size,
+                            expanded = completedSubtasksExpanded,
+                            onToggle = { completedSubtasksExpanded = !completedSubtasksExpanded }
+                        )
+                        if (completedSubtasksExpanded) {
+                            doneSubtasks.forEach { sub ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = true,
+                                        onCheckedChange = { onToggleSubtask(sub) }
+                                    )
+                                    Text(
+                                        text = sub.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        textDecoration = TextDecoration.LineThrough,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = { onDeleteSubtask(sub) }) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove subtask",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

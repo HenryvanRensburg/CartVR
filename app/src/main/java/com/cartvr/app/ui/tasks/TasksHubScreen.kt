@@ -73,6 +73,7 @@ import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
 import com.cartvr.app.data.preferences.ThemeMode
 import com.cartvr.app.data.sync.SyncState
+import com.cartvr.app.ui.components.CompletedSectionHeader
 import com.cartvr.app.ui.components.ListVisuals
 import com.cartvr.app.ui.components.SyncStatusPill
 import java.time.LocalDate
@@ -115,9 +116,11 @@ fun TasksHubScreen(
 
     var selectedFilter by rememberSaveable { mutableStateOf(TaskSmartFilter.FOLDERS) }
     var confirmDeleteFolder by remember { mutableStateOf<TaskListEntity?>(null) }
+    var completedExpanded by remember { mutableStateOf(false) }
 
     val todayStr = remember { LocalDate.now().toString() }
     val openTasks = remember(tasks) { tasks.filter { it.status != "done" } }
+    val doneTasks = remember(tasks) { tasks.filter { it.status == "done" } }
     val overdueCount = remember(openTasks, todayStr) {
         openTasks.count { !it.dueDate.isNullOrBlank() && it.dueDate < todayStr }
     }
@@ -135,6 +138,18 @@ fun TasksHubScreen(
             TaskSmartFilter.PRIVATE -> openTasks.filter { !it.isShared }
         }
         sortTasksSmartly(list)
+    }
+
+    val filteredDoneTasks = remember(doneTasks, selectedFilter, currentUserId, todayStr) {
+        val list = when (selectedFilter) {
+            TaskSmartFilter.FOLDERS -> emptyList()
+            TaskSmartFilter.TODAY -> doneTasks.filter { !it.dueDate.isNullOrBlank() && it.dueDate <= todayStr }
+            TaskSmartFilter.UPCOMING -> doneTasks.filter { !it.dueDate.isNullOrBlank() && it.dueDate > todayStr }
+            TaskSmartFilter.ASSIGNED_TO_ME -> doneTasks.filter { it.assignedTo == currentUserId }
+            TaskSmartFilter.ALL_SHARED -> doneTasks.filter { it.isShared }
+            TaskSmartFilter.PRIVATE -> doneTasks.filter { !it.isShared }
+        }
+        list.sortedByDescending { it.completedAt ?: it.updatedAt }
     }
 
     LazyColumn(
@@ -267,7 +282,7 @@ fun TasksHubScreen(
                 }
             }
         } else {
-            if (filteredTasks.isEmpty()) {
+            if (filteredTasks.isEmpty() && filteredDoneTasks.isEmpty()) {
                 item {
                     EmptyTasksCard(
                         title = "Nothing in ${selectedFilter.label}",
@@ -286,6 +301,31 @@ fun TasksHubScreen(
                         onToggleDone = { onToggleTaskDone(task) },
                         onClick = { onTaskClick(task) }
                     )
+                }
+
+                if (filteredDoneTasks.isNotEmpty()) {
+                    item(key = "tasks_hub_completed_header") {
+                        CompletedSectionHeader(
+                            count = filteredDoneTasks.size,
+                            expanded = completedExpanded,
+                            onToggle = { completedExpanded = !completedExpanded }
+                        )
+                    }
+
+                    if (completedExpanded) {
+                        items(filteredDoneTasks, key = { "done_${it.id}" }) { task ->
+                            val folder = folderMap[task.taskListId]
+                            val taskSubs = subtasksByTask[task.id].orEmpty()
+                            TaskRowCard(
+                                task = task,
+                                folderName = folder?.name,
+                                profiles = profiles,
+                                subtasks = taskSubs,
+                                onToggleDone = { onToggleTaskDone(task) },
+                                onClick = { onTaskClick(task) }
+                            )
+                        }
+                    }
                 }
             }
         }

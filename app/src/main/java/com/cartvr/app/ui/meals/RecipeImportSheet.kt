@@ -62,10 +62,12 @@ import com.cartvr.app.data.local.entity.ItemHistoryEntity
 import com.cartvr.app.data.local.entity.PantryItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.data.recipe.RecipeAiOutcome
+import com.cartvr.app.data.recipe.YouTubeRecipeFetcher
 import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedRecipeDraft
 import com.cartvr.app.domain.RECIPE_CATEGORIES
 import com.cartvr.app.domain.RecipeIngredientDraft
+import com.cartvr.app.domain.RecipeSourceLink
 import com.cartvr.app.domain.RecipeTextParser
 import com.cartvr.app.ui.CartVrViewModel
 import com.cartvr.app.ui.capture.readClipboardText
@@ -87,6 +89,7 @@ fun RecipeImportSheet(
         onProgress: (String) -> Unit
     ) -> RecipeAiOutcome,
     onDismiss: () -> Unit,
+    onOpenInBrowser: (String) -> Unit = {},
     onReviewInEditor: (ParsedRecipeDraft) -> Unit,
     onSaveRecipeAndList: (
         draft: ParsedRecipeDraft,
@@ -185,30 +188,89 @@ fun RecipeImportSheet(
             return
         }
 
+        // Social login-wall URLs (Facebook, Instagram, TikTok) go straight to CartVR's built-in browser
+        if (urlCandidate != null &&
+            remainingText == null &&
+            selectedImageUris.isEmpty() &&
+            selectedVideoUri == null &&
+            RecipeSourceLink.shouldOpenInBrowser(urlCandidate)
+        ) {
+            onOpenInBrowser(urlCandidate)
+            return
+        }
+
         isExtracting = true
-        progressLabel = "Starting AI extraction…"
+        progressLabel = "Starting extraction…"
         needsMoreContextMessage = null
         errorMessage = null
         infoBanner = null
 
         coroutineScope.launch {
             try {
+                // Public YouTube / Shorts fast-path: grab title + full description cleanly first
+                var effectiveUrl = urlCandidate
+                var effectiveText = remainingText
+                if (urlCandidate != null &&
+                    remainingText == null &&
+                    selectedImageUris.isEmpty() &&
+                    selectedVideoUri == null &&
+                    RecipeSourceLink.isYouTubeUrl(urlCandidate)
+                ) {
+                    progressLabel = "Checking YouTube details…"
+                    val ytMeta = YouTubeRecipeFetcher.fetch(urlCandidate)
+                    if (ytMeta != null && ytMeta.description.isNotBlank()) {
+                        val combined = listOf(ytMeta.title, ytMeta.description)
+                            .filter { it.isNotBlank() }
+                            .joinToString("\n\n")
+                        val offlineParsed = RecipeTextParser.parse(combined, categories, history)
+                        if (offlineParsed.ingredients.size >= 2) {
+                            applyDraftToReview(
+                                offlineParsed.copy(
+                                    title = ytMeta.title.ifBlank { offlineParsed.title },
+                                    sourceUrl = urlCandidate
+                                ),
+                                "Extracted from YouTube video description"
+                            )
+                            return@launch
+                        }
+                        effectiveText = combined
+                        effectiveUrl = urlCandidate
+                    } else {
+                        onOpenInBrowser(urlCandidate)
+                        return@launch
+                    }
+                }
+
+                progressLabel = "Starting AI extraction…"
                 when (val outcome = onExtractWithAi(
-                    urlCandidate,
-                    remainingText,
+                    effectiveUrl,
+                    effectiveText,
                     selectedImageUris,
                     selectedVideoUri
                 ) { stepMsg ->
                     progressLabel = stepMsg
                 }) {
                     is RecipeAiOutcome.Success -> {
-                        applyDraftToReview(outcome.draft, outcome.infoBanner)
+                        val draftWithUrl = if (outcome.draft.sourceUrl.isNullOrBlank() && effectiveUrl != null) {
+                            outcome.draft.copy(sourceUrl = effectiveUrl)
+                        } else {
+                            outcome.draft
+                        }
+                        applyDraftToReview(draftWithUrl, outcome.infoBanner)
                     }
                     is RecipeAiOutcome.NeedsMoreContext -> {
-                        needsMoreContextMessage = outcome.message
+                        if (effectiveUrl != null && remainingText == null) {
+                            onOpenInBrowser(effectiveUrl)
+                        } else {
+                            needsMoreContextMessage = outcome.message
+                        }
                     }
                     is RecipeAiOutcome.Failure -> {
-                        errorMessage = outcome.message
+                        if (effectiveUrl != null && remainingText == null && selectedImageUris.isEmpty() && selectedVideoUri == null) {
+                            onOpenInBrowser(effectiveUrl)
+                        } else {
+                            errorMessage = outcome.message
+                        }
                     }
                 }
             } finally {
@@ -383,14 +445,31 @@ fun RecipeImportSheet(
                 }
 
                 val hasTextBody = rawText.trim().isNotEmpty() && !urlLineRegex.matches(rawText.trim())
-                if (hasTextBody && !isExtracting) {
-                    TextButton(
-                        onClick = {
-                            val offlineDraft = RecipeTextParser.parse(rawText, categories, history)
-                            applyDraftToReview(offlineDraft, "Parsed instantly with offline text parser")
+                val firstDetectedUrl = rawText.trim().lines()
+                    .map { it.trim() }
+                    .firstOrNull { urlLineRegex.matches(it) }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasTextBody && !isExtracting) {
+                        TextButton(
+                            onClick = {
+                                val offlineDraft = RecipeTextParser.parse(rawText, categories, history)
+                                    .copy(sourceUrl = firstDetectedUrl)
+                                applyDraftToReview(offlineDraft, "Parsed instantly with offline text parser")
+                            }
+                        ) {
+                            Text("Quick Offline Parse")
                         }
-                    ) {
-                        Text("Quick Offline Parse (no AI)")
+                    }
+                    if (firstDetectedUrl != null && !isExtracting) {
+                        TextButton(
+                            onClick = { onOpenInBrowser(firstDetectedUrl) }
+                        ) {
+                            Text("Open in Recipe Browser")
+                        }
                     }
                 }
 

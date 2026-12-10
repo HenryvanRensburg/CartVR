@@ -77,6 +77,7 @@ import com.cartvr.app.data.local.entity.HouseholdProfileEntity
 import com.cartvr.app.data.local.entity.TaskEntity
 import com.cartvr.app.data.local.entity.TaskListEntity
 import com.cartvr.app.data.local.entity.TaskSubtaskEntity
+import com.cartvr.app.ui.components.CompletedSectionHeader
 import com.cartvr.app.ui.components.ListVisuals
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -291,26 +292,12 @@ fun TaskFolderScreen(
                     }
 
                     if (doneTasks.isNotEmpty()) {
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showCompletedInList = !showCompletedInList }
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "Completed (${doneTasks.size})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Icon(
-                                    imageVector = if (showCompletedInList) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        item(key = "folder_completed_header") {
+                            CompletedSectionHeader(
+                                count = doneTasks.size,
+                                expanded = showCompletedInList,
+                                onToggle = { showCompletedInList = !showCompletedInList }
+                            )
                         }
 
                         if (showCompletedInList) {

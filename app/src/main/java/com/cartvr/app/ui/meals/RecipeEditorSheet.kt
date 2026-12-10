@@ -58,6 +58,7 @@ import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.ParsedRecipeDraft
 import com.cartvr.app.domain.RECIPE_CATEGORIES
 import com.cartvr.app.domain.RecipeIngredientDraft
+import com.cartvr.app.domain.RecipeSourceLink
 import com.cartvr.app.domain.RecipeTextParser
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.ui.capture.readClipboardText
@@ -109,7 +110,15 @@ fun RecipeEditorSheet(
         mutableStateOf((initialRecipe?.cookMinutes ?: prefilledDraft?.cookMinutes ?: 30).toString())
     }
     var notesText by remember(initialRecipe?.id, prefilledDraft) {
-        mutableStateOf(initialRecipe?.notes ?: prefilledDraft?.notes.orEmpty())
+        mutableStateOf(
+            RecipeSourceLink.stripSourceLine(initialRecipe?.notes ?: prefilledDraft?.notes)
+        )
+    }
+    var sourceUrlText by remember(initialRecipe?.id, prefilledDraft) {
+        mutableStateOf(
+            RecipeSourceLink.extractUrl(initialRecipe?.notes)
+                ?: prefilledDraft?.sourceUrl.orEmpty()
+        )
     }
     var isShared by remember(initialRecipe?.id, prefilledDraft) {
         mutableStateOf(initialRecipe?.isShared ?: true)
@@ -624,6 +633,16 @@ fun RecipeEditorSheet(
             }
 
             OutlinedTextField(
+                value = sourceUrlText,
+                onValueChange = { sourceUrlText = it },
+                label = { Text("Source / Video Link (optional)") },
+                placeholder = { Text("https://www.facebook.com/reel/...") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
                 value = notesText,
                 onValueChange = { notesText = it },
                 label = { Text("Notes (optional)") },
@@ -662,7 +681,7 @@ fun RecipeEditorSheet(
                             prep,
                             cook,
                             stepsList.toList(),
-                            notesText.trim().ifBlank { null },
+                            RecipeSourceLink.mergeNotes(notesText, sourceUrlText),
                             isShared,
                             ingredientsList.toList()
                         )

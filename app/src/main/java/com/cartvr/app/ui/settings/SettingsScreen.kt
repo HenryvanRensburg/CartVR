@@ -2,6 +2,8 @@ package com.cartvr.app.ui.settings
 
 import android.Manifest
 import android.os.Build
+import android.webkit.CookieManager
+import android.webkit.WebStorage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Cookie
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Refresh
@@ -142,6 +145,7 @@ fun SettingsScreen(
     var pendingLiveAfterPermission by remember { mutableStateOf(false) }
     var pendingSummaryAfterPermission by remember { mutableStateOf(false) }
     var showMorningTimePicker by remember { mutableStateOf(false) }
+    var clearedBrowserLoginNotice by remember { mutableStateOf(false) }
 
     var exactAlarmsOk by remember { mutableStateOf(NotificationHelper.canScheduleExactAlarms(context)) }
     var batteryUnrestrictedOk by remember { mutableStateOf(NotificationHelper.isIgnoringBatteryOptimizations(context)) }
@@ -1016,6 +1020,30 @@ fun SettingsScreen(
                             Icon(Icons.Rounded.SystemUpdate, contentDescription = null)
                             Text("  Check for Updates")
                         }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.removeAllCookies {
+                                cookieManager.flush()
+                            }
+                            runCatching { WebStorage.getInstance().deleteAllData() }
+                            clearedBrowserLoginNotice = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.Cookie, contentDescription = null)
+                        Text("  Clear Recipe Browser Login")
+                    }
+
+                    if (clearedBrowserLoginNotice) {
+                        Text(
+                            text = "Saved recipe browser logins and cookies cleared on this phone.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
 
                     OutlinedButton(

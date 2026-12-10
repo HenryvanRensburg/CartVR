@@ -11,7 +11,8 @@ data class ParsedRecipeDraft(
     val cookMinutes: Int = 30,
     val ingredients: List<RecipeIngredientDraft> = emptyList(),
     val steps: List<String> = emptyList(),
-    val notes: String? = null
+    val notes: String? = null,
+    val sourceUrl: String? = null
 )
 
 /**

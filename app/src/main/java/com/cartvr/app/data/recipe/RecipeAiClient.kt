@@ -180,7 +180,8 @@ class RecipeAiClient {
                 cookMinutes = (decoded.cookMinutes ?: 30).coerceIn(0, 600),
                 ingredients = mappedIngredients,
                 steps = decoded.steps.map { it.trim() }.filter { it.isNotEmpty() },
-                notes = decoded.notes?.trim()?.ifBlank { null }
+                notes = decoded.notes?.trim()?.ifBlank { null },
+                sourceUrl = request.url?.trim()?.ifBlank { null }
             )
 
             Result.success(

@@ -89,6 +89,7 @@ import com.cartvr.app.ui.kids.KidsModeShell
 import com.cartvr.app.ui.list.ListDetailScreen
 import com.cartvr.app.ui.loyalty.LoyaltyWalletScreen
 import com.cartvr.app.ui.meals.MealPlanSlotSheet
+import com.cartvr.app.ui.meals.RecipeBrowserScreen
 import com.cartvr.app.ui.meals.RecipeDetailScreen
 import com.cartvr.app.ui.meals.RecipeEditorSheet
 import com.cartvr.app.ui.meals.RecipeImportSheet
@@ -314,6 +315,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
     var showRecipeEditorSheet by remember { mutableStateOf(false) }
     var editingRecipe by remember { mutableStateOf<RecipeEntity?>(null) }
     var showRecipeImportSheet by remember { mutableStateOf(false) }
+    var recipeBrowserUrl by remember { mutableStateOf<String?>(null) }
     var pendingRecipeDraft by remember { mutableStateOf<ParsedRecipeDraft?>(null) }
 
     var showMealPlanSlotSheet by remember { mutableStateOf(false) }
@@ -1202,6 +1204,9 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                             sendIngredientsServings = chosenServings
                             sendIngredientsWeekStart = null
                             showSendIngredientsSheet = true
+                        },
+                        onOpenInBrowser = { url ->
+                            recipeBrowserUrl = url
                         }
                     )
                 }
@@ -1828,6 +1833,11 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                 showRecipeImportSheet = false
                 viewModel.consumePendingSharedRecipe()
             },
+            onOpenInBrowser = { url ->
+                showRecipeImportSheet = false
+                viewModel.consumePendingSharedRecipe()
+                recipeBrowserUrl = url
+            },
             onReviewInEditor = { draft ->
                 editingRecipe = null
                 pendingRecipeDraft = draft
@@ -1851,6 +1861,21 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                         navController.navigate("recipe/${saved.id}")
                     }
                 }
+            }
+        )
+    }
+
+    recipeBrowserUrl?.let { browserUrl ->
+        RecipeBrowserScreen(
+            initialUrl = browserUrl,
+            categories = categories,
+            history = history,
+            onClose = { recipeBrowserUrl = null },
+            onExtractedDraft = { draft ->
+                recipeBrowserUrl = null
+                editingRecipe = null
+                pendingRecipeDraft = draft
+                showRecipeEditorSheet = true
             }
         )
     }

@@ -81,6 +81,7 @@ import com.cartvr.app.data.local.entity.ReusableChecklistEntity
 import com.cartvr.app.data.local.entity.ReusableChecklistItemEntity
 import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.domain.CHECKLIST_CATEGORIES
+import com.cartvr.app.ui.components.CompletedSectionHeader
 import com.cartvr.app.domain.CHECKLIST_SUGGESTED_SECTIONS
 
 @Composable
@@ -323,16 +324,20 @@ fun ChecklistDetailScreen(
     var newItemTitle by remember { mutableStateOf("") }
     var newItemQty by remember { mutableStateOf("") }
     var newItemSection by rememberSaveable(checklist.id) { mutableStateOf("General") }
+    var completedExpanded by remember(checklist.id) { mutableStateOf(false) }
 
-    val groupedBySection = remember(items) {
-        val grouped = items.groupBy { it.sectionName?.trim()?.ifBlank { null } ?: "General" }
+    val uncheckedItems = remember(items) { items.filter { !it.isChecked } }
+    val checkedItems = remember(items) { items.filter { it.isChecked }.sortedBy { it.sortOrder } }
+
+    val groupedUncheckedBySection = remember(uncheckedItems) {
+        val grouped = uncheckedItems.groupBy { it.sectionName?.trim()?.ifBlank { null } ?: "General" }
         val orderedKeys = grouped.keys.sortedWith(
             compareBy<String> { if (it == "General") 1 else 0 }.thenBy { it.lowercase() }
         )
         orderedKeys.map { sec -> sec to grouped[sec].orEmpty().sortedBy { it.sortOrder } }
     }
 
-    val checkedCount = items.count { it.isChecked }
+    val checkedCount = checkedItems.size
 
     fun submitQuickItem() {
         val clean = newItemTitle.trim()
@@ -483,7 +488,7 @@ fun ChecklistDetailScreen(
                         }
                     }
                 } else {
-                    groupedBySection.forEach { (section, secItems) ->
+                    groupedUncheckedBySection.forEach { (section, secItems) ->
                         item(key = "sec_$section") {
                             Text(
                                 text = section,
@@ -494,56 +499,31 @@ fun ChecklistDetailScreen(
                             )
                         }
                         items(secItems, key = { it.id }) { item ->
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                shadowElevation = 1.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable { onToggleItem(item) }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = item.isChecked,
-                                        onCheckedChange = { onToggleItem(item) }
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            textDecoration = if (item.isChecked) TextDecoration.LineThrough else null,
-                                            color = if (item.isChecked) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurface
-                                            }
-                                        )
-                                        item.quantity?.takeIf { it.isNotBlank() }?.let { qty ->
-                                            Text(
-                                                text = qty,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    IconButton(
-                                        onClick = { onDeleteItem(item) },
-                                        modifier = Modifier.size(34.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Remove item",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                }
+                            ChecklistDetailItemRow(
+                                item = item,
+                                onToggle = { onToggleItem(item) },
+                                onDelete = { onDeleteItem(item) }
+                            )
+                        }
+                    }
+
+                    if (checkedItems.isNotEmpty()) {
+                        item(key = "checklist_completed_header") {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            CompletedSectionHeader(
+                                count = checkedItems.size,
+                                expanded = completedExpanded,
+                                onToggle = { completedExpanded = !completedExpanded }
+                            )
+                        }
+
+                        if (completedExpanded) {
+                            items(checkedItems, key = { "done_${it.id}" }) { item ->
+                                ChecklistDetailItemRow(
+                                    item = item,
+                                    onToggle = { onToggleItem(item) },
+                                    onDelete = { onDeleteItem(item) }
+                                )
                             }
                         }
                     }
@@ -900,6 +880,69 @@ private fun PushChecklistToListSheet(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Add ${chosenItems.size} Items")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChecklistDetailItemRow(
+    item: ReusableChecklistItemEntity,
+    onToggle: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (item.isChecked) {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        shadowElevation = if (item.isChecked) 0.dp else 1.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onToggle)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = item.isChecked,
+                onCheckedChange = { onToggle() }
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    textDecoration = if (item.isChecked) TextDecoration.LineThrough else null,
+                    color = if (item.isChecked) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                )
+                item.quantity?.takeIf { it.isNotBlank() }?.let { qty ->
+                    Text(
+                        text = qty,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Remove item",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }

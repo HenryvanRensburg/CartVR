@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.People
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
@@ -70,6 +71,7 @@ import com.cartvr.app.data.local.entity.RecipeIngredientEntity
 import com.cartvr.app.domain.MealPlannerEngine
 import com.cartvr.app.domain.MealSlot
 import com.cartvr.app.domain.RECIPE_CATEGORIES
+import com.cartvr.app.domain.RecipeSourceLink
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -245,8 +247,12 @@ fun MealsHubScreen(
                 val filteredRecipes = remember(recipes, recipeSearchQuery, selectedCategory) {
                     val q = recipeSearchQuery.trim().lowercase()
                     recipes.filter { recipe ->
-                        val catMatches = selectedCategory == "All" ||
-                            recipe.category.equals(selectedCategory, ignoreCase = true)
+                        val sourceUrl = RecipeSourceLink.extractUrl(recipe.notes)
+                        val catMatches = when (selectedCategory) {
+                            "All" -> true
+                            "Video" -> RecipeSourceLink.isVideoUrl(sourceUrl)
+                            else -> recipe.category.equals(selectedCategory, ignoreCase = true)
+                        }
                         val queryMatches = q.isEmpty() ||
                             recipe.title.lowercase().contains(q) ||
                             recipe.category.lowercase().contains(q) ||
@@ -308,7 +314,7 @@ fun MealsHubScreen(
                         .padding(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val allCategories = remember { listOf("All") + RECIPE_CATEGORIES }
+                    val allCategories = remember { listOf("All", "Video") + RECIPE_CATEGORIES }
                     allCategories.forEach { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
@@ -623,6 +629,9 @@ private fun RecipeSummaryCard(
     onPlan: () -> Unit
 ) {
     val totalMinutes = recipe.prepMinutes + recipe.cookMinutes
+    val isVideoRecipe = remember(recipe.notes) {
+        RecipeSourceLink.isVideoUrl(RecipeSourceLink.extractUrl(recipe.notes))
+    }
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -679,6 +688,30 @@ private fun RecipeSummaryCard(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
+                    }
+                    if (isVideoRecipe) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.tertiaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Text(
+                                    text = "Video",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            }
+                        }
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

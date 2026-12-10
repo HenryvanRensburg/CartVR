@@ -91,6 +91,7 @@ import com.cartvr.app.data.local.entity.ShoppingListEntity
 import com.cartvr.app.domain.SmartItemParser
 import com.cartvr.app.domain.ZarMoney
 import com.cartvr.app.ui.budget.ClearCompletedCheckoutDialog
+import com.cartvr.app.ui.components.CompletedSectionHeader
 import com.cartvr.app.ui.components.EditItemSheet
 import com.cartvr.app.ui.loyalty.LinkedCardsPickerSheet
 import com.cartvr.app.ui.loyalty.LoyaltyCardDisplayDialog
@@ -155,7 +156,7 @@ fun ListDetailScreen(
 
     var activeLoyaltyCardDialog by remember { mutableStateOf<LoyaltyCardEntity?>(null) }
     var showLinkedCardsPicker by remember { mutableStateOf(false) }
-    var completedExpanded by remember { mutableStateOf(true) }
+    var completedExpanded by remember { mutableStateOf(false) }
     var showReorderDialog by remember { mutableStateOf(false) }
     var editingItem by remember { mutableStateOf<ShoppingItemEntity?>(null) }
     var menuExpanded by remember { mutableStateOf(false) }
@@ -526,32 +527,13 @@ fun ListDetailScreen(
             if (checked.isNotEmpty()) {
                 item(key = "completed_header") {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { completedExpanded = !completedExpanded }
-                            .padding(vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = if (completedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Completed (${checked.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        TextButton(onClick = onClearCompleted) {
-                            Text("Clear Completed")
-                        }
-                    }
+                    CompletedSectionHeader(
+                        count = checked.size,
+                        expanded = completedExpanded,
+                        onToggle = { completedExpanded = !completedExpanded },
+                        actionLabel = "Clear Completed",
+                        onActionClick = onClearCompleted
+                    )
                 }
 
                 if (completedExpanded) {
