@@ -119,6 +119,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -131,6 +132,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -425,16 +427,19 @@ class CartVrRepository(
             return
         }
         val userId = currentUserId() ?: return
+        if (!force && syncMutex.isLocked) return
 
         syncMutex.withLock {
             _syncState.value = SyncState.SYNCING
             _lastSyncError.value = null
             try {
-                val householdId = resolveHouseholdId(userId)
-                val pushError = pushPendingChanges(userId)
-                pullRemoteData(userId, householdId)
-                if (pushError != null) {
-                    throw pushError
+                withTimeout(45_000L) {
+                    val householdId = resolveHouseholdId(userId)
+                    val pushError = pushPendingChanges(userId)
+                    pullRemoteData(userId, householdId)
+                    if (pushError != null) {
+                        throw pushError
+                    }
                 }
                 prefs.setLastSyncedAt(Instant.now().toString())
                 networkMonitor.markOnline()
@@ -443,6 +448,14 @@ class CartVrRepository(
                     scope.launch { ensureRealtimeSubscribed() }
                 }
                 refreshWidgetsAsync()
+            } catch (t: TimeoutCancellationException) {
+                CrashLogger.recordNonFatal(appContext, "SyncAll:Timeout", t)
+                _lastSyncError.value = "Sync timed out. Tap to retry."
+                _syncState.value = if (!networkMonitor.refresh()) {
+                    SyncState.OFFLINE
+                } else {
+                    SyncState.ERROR
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -452,6 +465,10 @@ class CartVrRepository(
                     SyncState.OFFLINE
                 } else {
                     SyncState.ERROR
+                }
+            } finally {
+                if (_syncState.value == SyncState.SYNCING) {
+                    _syncState.value = if (networkMonitor.refresh()) SyncState.SYNCED else SyncState.OFFLINE
                 }
             }
         }

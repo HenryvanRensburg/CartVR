@@ -22,8 +22,8 @@ android {
         applicationId = "com.cartvr.app"
                 minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "3.5.1"
+        versionCode = 32
+        versionName = "3.5.2"
 
         buildConfigField("String", "SUPABASE_URL", "\"https://dqbjxuuladymxlcedbvx.supabase.co\"")
         buildConfigField("String", "SUPABASE_KEY", "\"sb_publishable_02TccoaCz3gUG3Gl6KkNLQ_l_1cHBdD\"")
