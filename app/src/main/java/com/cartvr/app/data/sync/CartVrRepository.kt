@@ -429,22 +429,25 @@ class CartVrRepository(
         syncMutex.withLock {
             _syncState.value = SyncState.SYNCING
             _lastSyncError.value = null
-            val result = runCatching {
+            try {
                 val householdId = resolveHouseholdId(userId)
-                pushPendingChanges(userId)
+                val pushError = pushPendingChanges(userId)
                 pullRemoteData(userId, householdId)
+                if (pushError != null) {
+                    throw pushError
+                }
                 prefs.setLastSyncedAt(Instant.now().toString())
-            }
-            if (result.isSuccess) {
                 networkMonitor.markOnline()
                 _syncState.value = SyncState.SYNCED
                 if (shouldKeepRealtimeOpen()) {
                     scope.launch { ensureRealtimeSubscribed() }
                 }
                 refreshWidgetsAsync()
-            } else {
-                val err = result.exceptionOrNull()
-                _lastSyncError.value = err?.localizedMessage ?: err?.javaClass?.simpleName ?: "Unknown sync error"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                CrashLogger.recordNonFatal(appContext, "SyncAll", err)
+                _lastSyncError.value = err.localizedMessage ?: err.javaClass.simpleName ?: "Unknown sync error"
                 _syncState.value = if (!networkMonitor.refresh() || err is java.io.IOException) {
                     SyncState.OFFLINE
                 } else {
@@ -499,266 +502,324 @@ class CartVrRepository(
         return prefs.householdId.first()
     }
 
-    private suspend fun pushPendingChanges(userId: String) {
-        val pendingLists = dao.getPendingLists()
-        if (pendingLists.isNotEmpty()) {
-            supabase.postgrest["shopping_lists"].upsert(pendingLists.map { it.toDto() })
-            pendingLists.forEach { list ->
-                if (!list.isShared && list.ownerId == userId) {
-                    runCatching {
-                        supabase.postgrest["list_members"].delete {
-                            filter {
-                                eq("list_id", list.id)
-                                neq("user_id", list.ownerId)
+    private suspend fun pushPendingChanges(userId: String): Throwable? {
+        var firstError: Throwable? = null
+        suspend fun pushStep(table: String, block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                CrashLogger.recordNonFatal(appContext, "SyncPush:$table", t)
+                if (firstError == null) {
+                    firstError = t
+                }
+            }
+        }
+
+        pushStep("shopping_lists") {
+            val pendingLists = dao.getPendingLists()
+            if (pendingLists.isNotEmpty()) {
+                supabase.postgrest["shopping_lists"].upsert(pendingLists.map { it.toDto() })
+                pendingLists.forEach { list ->
+                    if (!list.isShared && list.ownerId == userId) {
+                        runCatching {
+                            supabase.postgrest["list_members"].delete {
+                                filter {
+                                    eq("list_id", list.id)
+                                    neq("user_id", list.ownerId)
+                                }
+                            }
+                        }
+                    } else if (list.deletedAt == null) {
+                        runCatching {
+                            supabase.postgrest["list_members"].upsert(
+                                ListMemberDto(
+                                    listId = list.id,
+                                    userId = list.ownerId,
+                                    role = "owner",
+                                    joinedAt = list.createdAt
+                                )
+                            )
+                        }
+                    }
+                }
+                dao.upsertLists(pendingLists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("categories") {
+            val pendingCategories = dao.getPendingCategories()
+            if (pendingCategories.isNotEmpty()) {
+                supabase.postgrest["categories"].upsert(pendingCategories.map { it.toDto() })
+                dao.upsertCategories(pendingCategories.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("shopping_items") {
+            val pendingItems = dao.getPendingShoppingItems()
+            if (pendingItems.isNotEmpty()) {
+                val batchResult = runCatching {
+                    supabase.postgrest["shopping_items"].upsert(pendingItems.map { it.toDto() })
+                }
+                if (batchResult.isSuccess) {
+                    dao.upsertShoppingItems(pendingItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                } else {
+                    pendingItems.forEach { item ->
+                        val singleResult = runCatching {
+                            supabase.postgrest["shopping_items"].upsert(item.toDto())
+                        }
+                        if (singleResult.isSuccess) {
+                            dao.upsertShoppingItem(item.copy(syncStatus = SyncStatus.SYNCED))
+                        } else if (item.deletedAt == null) {
+                            // Offline duplicate conflict: merge onto existing active remote row
+                            val remoteListItems = runCatching {
+                                supabase.postgrest["shopping_items"]
+                                    .select { filter { eq("list_id", item.listId) } }
+                                    .decodeList<ShoppingItemDto>()
+                            }.getOrNull().orEmpty()
+                            val match = remoteListItems.firstOrNull {
+                                it.deletedAt == null && normalizedKey(it.name) == normalizedKey(item.name)
+                            }
+                            if (match != null) {
+                                val merged = match.copy(
+                                    quantity = item.quantity ?: match.quantity,
+                                    note = item.note ?: match.note,
+                                    isChecked = false,
+                                    updatedBy = userId,
+                                    updatedAt = Instant.now().toString()
+                                )
+                                runCatching {
+                                    supabase.postgrest["shopping_items"].upsert(merged)
+                                }
+                                dao.hardDeleteShoppingItem(item.id)
                             }
                         }
                     }
-                } else if (list.deletedAt == null) {
-                    runCatching {
-                        supabase.postgrest["list_members"].upsert(
-                            ListMemberDto(
-                                listId = list.id,
-                                userId = list.ownerId,
-                                role = "owner",
-                                joinedAt = list.createdAt
-                            )
-                        )
-                    }
                 }
             }
-            dao.upsertLists(pendingLists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
 
-        val pendingCategories = dao.getPendingCategories()
-        if (pendingCategories.isNotEmpty()) {
-            supabase.postgrest["categories"].upsert(pendingCategories.map { it.toDto() })
-            dao.upsertCategories(pendingCategories.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingItems = dao.getPendingShoppingItems()
-        if (pendingItems.isNotEmpty()) {
-            val batchResult = runCatching {
-                supabase.postgrest["shopping_items"].upsert(pendingItems.map { it.toDto() })
-            }
-            if (batchResult.isSuccess) {
-                dao.upsertShoppingItems(pendingItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-            } else {
-                pendingItems.forEach { item ->
-                    val singleResult = runCatching {
-                        supabase.postgrest["shopping_items"].upsert(item.toDto())
-                    }
-                    if (singleResult.isSuccess) {
-                        dao.upsertShoppingItem(item.copy(syncStatus = SyncStatus.SYNCED))
-                    } else if (item.deletedAt == null) {
-                        // Offline duplicate conflict: merge onto existing active remote row
-                        val remoteListItems = runCatching {
-                            supabase.postgrest["shopping_items"]
-                                .select { filter { eq("list_id", item.listId) } }
-                                .decodeList<ShoppingItemDto>()
-                        }.getOrNull().orEmpty()
-                        val match = remoteListItems.firstOrNull {
-                            it.deletedAt == null && normalizedKey(it.name) == normalizedKey(item.name)
+        pushStep("regular_items") {
+            val pendingRegulars = dao.getPendingRegularItems()
+            if (pendingRegulars.isNotEmpty()) {
+                val batchResult = runCatching {
+                    supabase.postgrest["regular_items"].upsert(pendingRegulars.map { it.toDto() })
+                }
+                if (batchResult.isSuccess) {
+                    dao.upsertRegularItems(pendingRegulars.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                } else {
+                    pendingRegulars.forEach { reg ->
+                        val singleResult = runCatching {
+                            supabase.postgrest["regular_items"].upsert(reg.toDto())
                         }
-                        if (match != null) {
-                            val merged = match.copy(
-                                quantity = item.quantity ?: match.quantity,
-                                note = item.note ?: match.note,
-                                isChecked = false,
-                                updatedBy = userId,
-                                updatedAt = Instant.now().toString()
-                            )
-                            runCatching {
-                                supabase.postgrest["shopping_items"].upsert(merged)
-                            }
-                            dao.hardDeleteShoppingItem(item.id)
+                        if (singleResult.isSuccess) {
+                            dao.upsertRegularItem(reg.copy(syncStatus = SyncStatus.SYNCED))
+                        } else if (reg.deletedAt == null) {
+                            // Redundant offline regular; drop local duplicate so pull adopts canonical remote row
+                            dao.hardDeleteRegularItem(reg.id)
                         }
                     }
                 }
             }
         }
 
-        val pendingRegulars = dao.getPendingRegularItems()
-        if (pendingRegulars.isNotEmpty()) {
-            val batchResult = runCatching {
-                supabase.postgrest["regular_items"].upsert(pendingRegulars.map { it.toDto() })
+        pushStep("item_history") {
+            val pendingHistory = dao.getPendingItemHistory()
+            if (pendingHistory.isNotEmpty()) {
+                supabase.postgrest["item_history"].upsert(pendingHistory.map { it.toDto() }) {
+                    onConflict = "user_id,normalized_name"
+                }
+                dao.upsertItemHistory(pendingHistory.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
-            if (batchResult.isSuccess) {
-                dao.upsertRegularItems(pendingRegulars.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-            } else {
-                pendingRegulars.forEach { reg ->
-                    val singleResult = runCatching {
-                        supabase.postgrest["regular_items"].upsert(reg.toDto())
-                    }
-                    if (singleResult.isSuccess) {
-                        dao.upsertRegularItem(reg.copy(syncStatus = SyncStatus.SYNCED))
-                    } else if (reg.deletedAt == null) {
-                        // Redundant offline regular; drop local duplicate so pull adopts canonical remote row
-                        dao.hardDeleteRegularItem(reg.id)
+        }
+
+        pushStep("task_lists") {
+            val pendingTaskLists = organizerDao.getPendingTaskLists()
+            if (pendingTaskLists.isNotEmpty()) {
+                supabase.postgrest["task_lists"].upsert(pendingTaskLists.map { it.toDto() })
+                organizerDao.upsertTaskLists(pendingTaskLists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("tasks") {
+            val pendingTasks = organizerDao.getPendingTasks()
+            if (pendingTasks.isNotEmpty()) {
+                val batchResult = runCatching {
+                    supabase.postgrest["tasks"].upsert(pendingTasks.map { it.toDto() })
+                }
+                if (batchResult.isSuccess) {
+                    organizerDao.upsertTasks(pendingTasks.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                } else {
+                    pendingTasks.forEach { task ->
+                        val singleResult = runCatching {
+                            supabase.postgrest["tasks"].upsert(task.toDto())
+                        }
+                        if (singleResult.isSuccess) {
+                            organizerDao.upsertTask(task.copy(syncStatus = SyncStatus.SYNCED))
+                        } else if (task.recurrenceSourceId != null && task.deletedAt == null) {
+                            // Duplicate recurring next occurrence created offline; let canonical remote row win
+                            organizerDao.hardDeleteTask(task.id)
+                        }
                     }
                 }
             }
         }
 
-        val pendingHistory = dao.getPendingItemHistory()
-        if (pendingHistory.isNotEmpty()) {
-            supabase.postgrest["item_history"].upsert(pendingHistory.map { it.toDto() }) {
-                onConflict = "user_id,normalized_name"
+        pushStep("task_subtasks") {
+            val pendingSubtasks = organizerDao.getPendingSubtasks()
+            if (pendingSubtasks.isNotEmpty()) {
+                supabase.postgrest["task_subtasks"].upsert(pendingSubtasks.map { it.toDto() })
+                organizerDao.upsertSubtasks(pendingSubtasks.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
-            dao.upsertItemHistory(pendingHistory.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
 
-        val pendingTaskLists = organizerDao.getPendingTaskLists()
-        if (pendingTaskLists.isNotEmpty()) {
-            supabase.postgrest["task_lists"].upsert(pendingTaskLists.map { it.toDto() })
-            organizerDao.upsertTaskLists(pendingTaskLists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingTasks = organizerDao.getPendingTasks()
-        if (pendingTasks.isNotEmpty()) {
-            val batchResult = runCatching {
-                supabase.postgrest["tasks"].upsert(pendingTasks.map { it.toDto() })
-            }
-            if (batchResult.isSuccess) {
-                organizerDao.upsertTasks(pendingTasks.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-            } else {
-                pendingTasks.forEach { task ->
-                    val singleResult = runCatching {
-                        supabase.postgrest["tasks"].upsert(task.toDto())
-                    }
-                    if (singleResult.isSuccess) {
-                        organizerDao.upsertTask(task.copy(syncStatus = SyncStatus.SYNCED))
-                    } else if (task.recurrenceSourceId != null && task.deletedAt == null) {
-                        // Duplicate recurring next occurrence created offline; let canonical remote row win
-                        organizerDao.hardDeleteTask(task.id)
+        pushStep("calendar_events") {
+            val pendingEvents = organizerDao.getPendingCalendarEvents()
+            if (pendingEvents.isNotEmpty()) {
+                val batchResult = runCatching {
+                    supabase.postgrest["calendar_events"].upsert(pendingEvents.map { it.toDto() })
+                }
+                if (batchResult.isSuccess) {
+                    organizerDao.upsertCalendarEvents(pendingEvents.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                } else {
+                    pendingEvents.forEach { ev ->
+                        val singleResult = runCatching {
+                            supabase.postgrest["calendar_events"].upsert(ev.toDto())
+                        }
+                        if (singleResult.isSuccess) {
+                            organizerDao.upsertCalendarEvent(ev.copy(syncStatus = SyncStatus.SYNCED))
+                        } else if (ev.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && ev.deletedAt == null) {
+                            // Duplicate external event created concurrently; let canonical Supabase row win
+                            organizerDao.hardDeleteCalendarEvent(ev.id)
+                        }
                     }
                 }
             }
         }
 
-        val pendingSubtasks = organizerDao.getPendingSubtasks()
-        if (pendingSubtasks.isNotEmpty()) {
-            supabase.postgrest["task_subtasks"].upsert(pendingSubtasks.map { it.toDto() })
-            organizerDao.upsertSubtasks(pendingSubtasks.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingEvents = organizerDao.getPendingCalendarEvents()
-        if (pendingEvents.isNotEmpty()) {
-            val batchResult = runCatching {
-                supabase.postgrest["calendar_events"].upsert(pendingEvents.map { it.toDto() })
-            }
-            if (batchResult.isSuccess) {
-                organizerDao.upsertCalendarEvents(pendingEvents.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-            } else {
-                pendingEvents.forEach { ev ->
-                    val singleResult = runCatching {
-                        supabase.postgrest["calendar_events"].upsert(ev.toDto())
-                    }
-                    if (singleResult.isSuccess) {
-                        organizerDao.upsertCalendarEvent(ev.copy(syncStatus = SyncStatus.SYNCED))
-                    } else if (ev.externalProvider == GoogleCalendarSyncEngine.PROVIDER_GOOGLE && ev.deletedAt == null) {
-                        // Duplicate external event created concurrently; let canonical Supabase row win
-                        organizerDao.hardDeleteCalendarEvent(ev.id)
-                    }
+        pushStep("product_barcodes") {
+            val pendingBarcodes = storeDao.getPendingProductBarcodes()
+            if (pendingBarcodes.isNotEmpty()) {
+                supabase.postgrest["product_barcodes"].upsert(pendingBarcodes.map { it.toDto() }) {
+                    onConflict = "household_id,barcode"
                 }
+                storeDao.upsertProductBarcodes(pendingBarcodes.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
         }
 
-        val pendingBarcodes = storeDao.getPendingProductBarcodes()
-        if (pendingBarcodes.isNotEmpty()) {
-            supabase.postgrest["product_barcodes"].upsert(pendingBarcodes.map { it.toDto() }) {
-                onConflict = "household_id,barcode"
+        pushStep("loyalty_cards") {
+            val pendingCards = storeDao.getPendingLoyaltyCards()
+            if (pendingCards.isNotEmpty()) {
+                supabase.postgrest["loyalty_cards"].upsert(pendingCards.map { it.toDto() })
+                storeDao.upsertLoyaltyCards(pendingCards.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
-            storeDao.upsertProductBarcodes(pendingBarcodes.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
 
-        val pendingCards = storeDao.getPendingLoyaltyCards()
-        if (pendingCards.isNotEmpty()) {
-            supabase.postgrest["loyalty_cards"].upsert(pendingCards.map { it.toDto() })
-            storeDao.upsertLoyaltyCards(pendingCards.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingPrices = kitchenDao.getPendingPriceMemory()
-        if (pendingPrices.isNotEmpty()) {
-            supabase.postgrest["item_price_memory"].upsert(pendingPrices.map { it.toDto() }) {
-                onConflict = "household_id,normalized_name,list_key"
+        pushStep("item_price_memory") {
+            val pendingPrices = kitchenDao.getPendingPriceMemory()
+            if (pendingPrices.isNotEmpty()) {
+                supabase.postgrest["item_price_memory"].upsert(pendingPrices.map { it.toDto() }) {
+                    onConflict = "household_id,normalized_name,list_key"
+                }
+                kitchenDao.upsertPriceMemories(pendingPrices.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
-            kitchenDao.upsertPriceMemories(pendingPrices.map { it.copy(syncStatus = SyncStatus.SYNCED) })
         }
 
-        val pendingTrips = kitchenDao.getPendingGroceryTrips()
-        if (pendingTrips.isNotEmpty()) {
-            supabase.postgrest["grocery_trips"].upsert(pendingTrips.map { it.toDto() })
-            kitchenDao.upsertGroceryTrips(pendingTrips.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingPantry = kitchenDao.getPendingPantryItems()
-        if (pendingPantry.isNotEmpty()) {
-            supabase.postgrest["pantry_items"].upsert(pendingPantry.map { it.toDto() })
-            kitchenDao.upsertPantryItems(pendingPantry.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingRecipes = kitchenDao.getPendingRecipes()
-        if (pendingRecipes.isNotEmpty()) {
-            supabase.postgrest["recipes"].upsert(pendingRecipes.map { it.toDto() })
-            kitchenDao.upsertRecipes(pendingRecipes.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingRecipeIngredients = kitchenDao.getPendingRecipeIngredients()
-        if (pendingRecipeIngredients.isNotEmpty()) {
-            supabase.postgrest["recipe_ingredients"].upsert(pendingRecipeIngredients.map { it.toDto() })
-            kitchenDao.upsertRecipeIngredients(pendingRecipeIngredients.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingMealPlans = kitchenDao.getPendingMealPlanEntries()
-        if (pendingMealPlans.isNotEmpty()) {
-            supabase.postgrest["meal_plan_entries"].upsert(pendingMealPlans.map { it.toDto() })
-            kitchenDao.upsertMealPlanEntries(pendingMealPlans.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingChecklists = householdDao.getPendingChecklists()
-        if (pendingChecklists.isNotEmpty()) {
-            supabase.postgrest["reusable_checklists"].upsert(pendingChecklists.map { it.toDto() })
-            householdDao.upsertChecklists(pendingChecklists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingChecklistItems = householdDao.getPendingChecklistItems()
-        if (pendingChecklistItems.isNotEmpty()) {
-            supabase.postgrest["reusable_checklist_items"].upsert(pendingChecklistItems.map { it.toDto() })
-            householdDao.upsertChecklistItems(pendingChecklistItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
-        }
-
-        val pendingLogbook = householdDao.getPendingLogbookEntries()
-        for (entry in pendingLogbook) {
-            var photoUploadOk = true
-            if (entry.photoPendingUpload && !entry.photoPath.isNullOrBlank() && entry.deletedAt == null) {
-                photoUploadOk = photoManager?.uploadPhoto(entry.photoPath, entry.id)?.isSuccess == true
+        pushStep("grocery_trips") {
+            val pendingTrips = kitchenDao.getPendingGroceryTrips()
+            if (pendingTrips.isNotEmpty()) {
+                supabase.postgrest["grocery_trips"].upsert(pendingTrips.map { it.toDto() })
+                kitchenDao.upsertGroceryTrips(pendingTrips.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
-            if (!photoUploadOk) {
-                continue
-            }
+        }
 
-            if (entry.deletedAt != null && !entry.photoPath.isNullOrBlank()) {
-                photoManager?.deleteRemotePhoto(entry.photoPath)
+        pushStep("pantry_items") {
+            val pendingPantry = kitchenDao.getPendingPantryItems()
+            if (pendingPantry.isNotEmpty()) {
+                supabase.postgrest["pantry_items"].upsert(pendingPantry.map { it.toDto() })
+                kitchenDao.upsertPantryItems(pendingPantry.map { it.copy(syncStatus = SyncStatus.SYNCED) })
             }
-            if (!entry.previousRemotePhotoPath.isNullOrBlank() && entry.previousRemotePhotoPath != entry.photoPath) {
-                photoManager?.deleteRemotePhoto(entry.previousRemotePhotoPath)
-            }
+        }
 
-            supabase.postgrest["logbook_entries"].upsert(entry.toDto())
-            householdDao.upsertLogbookEntry(
-                entry.copy(
-                    photoPendingUpload = false,
-                    previousRemotePhotoPath = null,
-                    syncStatus = SyncStatus.SYNCED
+        pushStep("recipes") {
+            val pendingRecipes = kitchenDao.getPendingRecipes()
+            if (pendingRecipes.isNotEmpty()) {
+                supabase.postgrest["recipes"].upsert(pendingRecipes.map { it.toDto() })
+                kitchenDao.upsertRecipes(pendingRecipes.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("recipe_ingredients") {
+            val pendingRecipeIngredients = kitchenDao.getPendingRecipeIngredients()
+            if (pendingRecipeIngredients.isNotEmpty()) {
+                supabase.postgrest["recipe_ingredients"].upsert(pendingRecipeIngredients.map { it.toDto() })
+                kitchenDao.upsertRecipeIngredients(pendingRecipeIngredients.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("meal_plan_entries") {
+            val pendingMealPlans = kitchenDao.getPendingMealPlanEntries()
+            if (pendingMealPlans.isNotEmpty()) {
+                supabase.postgrest["meal_plan_entries"].upsert(pendingMealPlans.map { it.toDto() })
+                kitchenDao.upsertMealPlanEntries(pendingMealPlans.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("reusable_checklists") {
+            val pendingChecklists = householdDao.getPendingChecklists()
+            if (pendingChecklists.isNotEmpty()) {
+                supabase.postgrest["reusable_checklists"].upsert(pendingChecklists.map { it.toDto() })
+                householdDao.upsertChecklists(pendingChecklists.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("reusable_checklist_items") {
+            val pendingChecklistItems = householdDao.getPendingChecklistItems()
+            if (pendingChecklistItems.isNotEmpty()) {
+                supabase.postgrest["reusable_checklist_items"].upsert(pendingChecklistItems.map { it.toDto() })
+                householdDao.upsertChecklistItems(pendingChecklistItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
+        }
+
+        pushStep("logbook_entries") {
+            val pendingLogbook = householdDao.getPendingLogbookEntries()
+            for (entry in pendingLogbook) {
+                var photoUploadOk = true
+                if (entry.photoPendingUpload && !entry.photoPath.isNullOrBlank() && entry.deletedAt == null) {
+                    photoUploadOk = photoManager?.uploadPhoto(entry.photoPath, entry.id)?.isSuccess == true
+                }
+                if (!photoUploadOk) {
+                    continue
+                }
+
+                if (entry.deletedAt != null && !entry.photoPath.isNullOrBlank()) {
+                    photoManager?.deleteRemotePhoto(entry.photoPath)
+                }
+                if (!entry.previousRemotePhotoPath.isNullOrBlank() && entry.previousRemotePhotoPath != entry.photoPath) {
+                    photoManager?.deleteRemotePhoto(entry.previousRemotePhotoPath)
+                }
+
+                supabase.postgrest["logbook_entries"].upsert(entry.toDto())
+                householdDao.upsertLogbookEntry(
+                    entry.copy(
+                        photoPendingUpload = false,
+                        previousRemotePhotoPath = null,
+                        syncStatus = SyncStatus.SYNCED
+                    )
                 )
-            )
+            }
         }
 
-        val pendingPinboard = householdDao.getPendingPinboardNotes()
-        if (pendingPinboard.isNotEmpty()) {
-            supabase.postgrest["pinboard_notes"].upsert(pendingPinboard.map { it.toDto() })
-            householdDao.upsertPinboardNotes(pendingPinboard.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+        pushStep("pinboard_notes") {
+            val pendingPinboard = householdDao.getPendingPinboardNotes()
+            if (pendingPinboard.isNotEmpty()) {
+                supabase.postgrest["pinboard_notes"].upsert(pendingPinboard.map { it.toDto() })
+                householdDao.upsertPinboardNotes(pendingPinboard.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+            }
         }
+
+        return firstError
     }
 
     private suspend fun pullRemoteData(userId: String, householdId: String?) {
