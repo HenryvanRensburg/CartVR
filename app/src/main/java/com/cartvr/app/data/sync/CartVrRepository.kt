@@ -226,6 +226,7 @@ class CartVrRepository(
         SupervisorJob() + Dispatchers.IO + CrashLogger.coroutineExceptionHandler("CartVrRepository") { appContext }
     )
     private val syncMutex = Mutex()
+    private val pendingPushRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val googleSyncMutex = Mutex()
     private val realtimeMutex = Mutex()
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -420,6 +421,61 @@ class CartVrRepository(
         refreshWidgetsAsync()
     }
 
+    private fun schedulePushPending() {
+        pendingPushRequested.set(true)
+        if (syncMutex.isLocked) return
+        scope.launch {
+            if (!networkMonitor.refresh()) {
+                _syncState.value = SyncState.OFFLINE
+                return@launch
+            }
+            val userId = currentUserId() ?: return@launch
+            syncMutex.withLock {
+                _syncState.value = SyncState.SYNCING
+                _lastSyncError.value = null
+                try {
+                    var pushError: Throwable? = null
+                    withTimeout(30_000L) {
+                        while (pendingPushRequested.getAndSet(false)) {
+                            val err = pushPendingChanges(userId)
+                            if (err != null && pushError == null) {
+                                pushError = err
+                            }
+                        }
+                    }
+                    if (pushError != null) {
+                        throw pushError!!
+                    }
+                    networkMonitor.markOnline()
+                    _syncState.value = SyncState.SYNCED
+                    refreshWidgetsAsync()
+                } catch (t: TimeoutCancellationException) {
+                    CrashLogger.recordNonFatal(appContext, "SyncPush:Timeout", t)
+                    _lastSyncError.value = "Sync timed out. Tap to retry."
+                    _syncState.value = if (!networkMonitor.refresh()) {
+                        SyncState.OFFLINE
+                    } else {
+                        SyncState.ERROR
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Throwable) {
+                    CrashLogger.recordNonFatal(appContext, "SyncPush", err)
+                    _lastSyncError.value = err.localizedMessage ?: err.javaClass.simpleName ?: "Unknown sync error"
+                    _syncState.value = if (!networkMonitor.refresh() || err is java.io.IOException) {
+                        SyncState.OFFLINE
+                    } else {
+                        SyncState.ERROR
+                    }
+                } finally {
+                    if (_syncState.value == SyncState.SYNCING) {
+                        _syncState.value = if (networkMonitor.refresh()) SyncState.SYNCED else SyncState.OFFLINE
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun syncAll(force: Boolean = false) {
         val online = networkMonitor.refresh()
         if (!force && !online) {
@@ -427,16 +483,24 @@ class CartVrRepository(
             return
         }
         val userId = currentUserId() ?: return
-        if (!force && syncMutex.isLocked) return
+        if (!force && syncMutex.isLocked) {
+            pendingPushRequested.set(true)
+            return
+        }
 
         syncMutex.withLock {
             _syncState.value = SyncState.SYNCING
             _lastSyncError.value = null
             try {
                 withTimeout(45_000L) {
+                    pendingPushRequested.set(false)
                     val householdId = resolveHouseholdId(userId)
-                    val pushError = pushPendingChanges(userId)
+                    var pushError = pushPendingChanges(userId)
                     pullRemoteData(userId, householdId)
+                    while (pendingPushRequested.getAndSet(false)) {
+                        val followUpError = pushPendingChanges(userId)
+                        if (pushError == null) pushError = followUpError
+                    }
                     if (pushError != null) {
                         throw pushError
                     }
@@ -580,14 +644,23 @@ class CartVrRepository(
                     supabase.postgrest["shopping_items"].upsert(pendingItems.map { it.toDto() })
                 }
                 if (batchResult.isSuccess) {
-                    dao.upsertShoppingItems(pendingItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                    val unchanged = pendingItems.mapNotNull { pushed ->
+                        val latest = dao.getShoppingItemById(pushed.id)
+                        if (latest != null && latest.updatedAt == pushed.updatedAt) {
+                            latest.copy(syncStatus = SyncStatus.SYNCED)
+                        } else null
+                    }
+                    if (unchanged.isNotEmpty()) dao.upsertShoppingItems(unchanged)
                 } else {
                     pendingItems.forEach { item ->
                         val singleResult = runCatching {
                             supabase.postgrest["shopping_items"].upsert(item.toDto())
                         }
                         if (singleResult.isSuccess) {
-                            dao.upsertShoppingItem(item.copy(syncStatus = SyncStatus.SYNCED))
+                            val latest = dao.getShoppingItemById(item.id)
+                            if (latest != null && latest.updatedAt == item.updatedAt) {
+                                dao.upsertShoppingItem(latest.copy(syncStatus = SyncStatus.SYNCED))
+                            }
                         } else if (item.deletedAt == null) {
                             // Offline duplicate conflict: merge onto existing active remote row
                             val remoteListItems = runCatching {
@@ -666,14 +739,23 @@ class CartVrRepository(
                     supabase.postgrest["tasks"].upsert(pendingTasks.map { it.toDto() })
                 }
                 if (batchResult.isSuccess) {
-                    organizerDao.upsertTasks(pendingTasks.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                    val unchanged = pendingTasks.mapNotNull { pushed ->
+                        val latest = organizerDao.getTaskById(pushed.id)
+                        if (latest != null && latest.updatedAt == pushed.updatedAt) {
+                            latest.copy(syncStatus = SyncStatus.SYNCED)
+                        } else null
+                    }
+                    if (unchanged.isNotEmpty()) organizerDao.upsertTasks(unchanged)
                 } else {
                     pendingTasks.forEach { task ->
                         val singleResult = runCatching {
                             supabase.postgrest["tasks"].upsert(task.toDto())
                         }
                         if (singleResult.isSuccess) {
-                            organizerDao.upsertTask(task.copy(syncStatus = SyncStatus.SYNCED))
+                            val latest = organizerDao.getTaskById(task.id)
+                            if (latest != null && latest.updatedAt == task.updatedAt) {
+                                organizerDao.upsertTask(latest.copy(syncStatus = SyncStatus.SYNCED))
+                            }
                         } else if (task.recurrenceSourceId != null && task.deletedAt == null) {
                             // Duplicate recurring next occurrence created offline; let canonical remote row win
                             organizerDao.hardDeleteTask(task.id)
@@ -687,7 +769,14 @@ class CartVrRepository(
             val pendingSubtasks = organizerDao.getPendingSubtasks()
             if (pendingSubtasks.isNotEmpty()) {
                 supabase.postgrest["task_subtasks"].upsert(pendingSubtasks.map { it.toDto() })
-                organizerDao.upsertSubtasks(pendingSubtasks.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                val latestById = organizerDao.getPendingSubtasks().associateBy { it.id }
+                val unchanged = pendingSubtasks.mapNotNull { pushed ->
+                    val latest = latestById[pushed.id]
+                    if (latest != null && latest.updatedAt == pushed.updatedAt) {
+                        latest.copy(syncStatus = SyncStatus.SYNCED)
+                    } else null
+                }
+                if (unchanged.isNotEmpty()) organizerDao.upsertSubtasks(unchanged)
             }
         }
 
@@ -795,7 +884,13 @@ class CartVrRepository(
             val pendingChecklistItems = householdDao.getPendingChecklistItems()
             if (pendingChecklistItems.isNotEmpty()) {
                 supabase.postgrest["reusable_checklist_items"].upsert(pendingChecklistItems.map { it.toDto() })
-                householdDao.upsertChecklistItems(pendingChecklistItems.map { it.copy(syncStatus = SyncStatus.SYNCED) })
+                val unchanged = pendingChecklistItems.mapNotNull { pushed ->
+                    val latest = householdDao.getChecklistItemById(pushed.id)
+                    if (latest != null && latest.updatedAt == pushed.updatedAt) {
+                        latest.copy(syncStatus = SyncStatus.SYNCED)
+                    } else null
+                }
+                if (unchanged.isNotEmpty()) householdDao.upsertChecklistItems(unchanged)
             }
         }
 
@@ -846,11 +941,13 @@ class CartVrRepository(
 
         val remoteListEntities = remoteLists.map { it.toEntity() }
         val activeRemoteIds = remoteListEntities.map { it.id }
+        val pendingListIds = dao.getPendingLists().mapTo(HashSet()) { it.id }
+        val listsToUpsert = remoteListEntities.filterNot { it.id in pendingListIds }
         if (activeRemoteIds.isEmpty()) {
             dao.pruneAllSyncedLists()
         } else {
             dao.pruneSyncedListsNotIn(activeRemoteIds)
-            dao.upsertLists(remoteListEntities)
+            if (listsToUpsert.isNotEmpty()) dao.upsertLists(listsToUpsert)
         }
 
         val remoteMembers = supabase.postgrest["list_members"]
@@ -862,12 +959,16 @@ class CartVrRepository(
             val remoteCategories = supabase.postgrest["categories"]
                 .select { filter { eq("household_id", householdId) } }
                 .decodeList<CategoryDto>()
-            dao.upsertCategories(remoteCategories.map { it.toEntity() })
+            val pendingCatIds = dao.getPendingCategories().mapTo(HashSet()) { it.id }
+            val catsToUpsert = remoteCategories.map { it.toEntity() }.filterNot { it.id in pendingCatIds }
+            if (catsToUpsert.isNotEmpty()) dao.upsertCategories(catsToUpsert)
 
             val remoteRegulars = supabase.postgrest["regular_items"]
                 .select { filter { eq("household_id", householdId) } }
                 .decodeList<RegularItemDto>()
-            dao.upsertRegularItems(remoteRegulars.map { it.toEntity() })
+            val pendingRegIds = dao.getPendingRegularItems().mapTo(HashSet()) { it.id }
+            val regsToUpsert = remoteRegulars.map { it.toEntity() }.filterNot { it.id in pendingRegIds }
+            if (regsToUpsert.isNotEmpty()) dao.upsertRegularItems(regsToUpsert)
 
             runCatching {
                 val remoteProfiles = supabase.postgrest["profiles"]
@@ -886,24 +987,30 @@ class CartVrRepository(
             .select()
             .decodeList<ShoppingItemDto>()
             .mapNotNull { it.toEntity() }
-        dao.upsertShoppingItems(remoteItems)
+        val pendingItemIds = dao.getPendingShoppingItems().mapTo(HashSet()) { it.id }
+        val itemsToUpsert = remoteItems.filterNot { it.id in pendingItemIds }
+        if (itemsToUpsert.isNotEmpty()) dao.upsertShoppingItems(itemsToUpsert)
         dao.pruneOrphanedSyncedItems()
 
         val remoteHistory = supabase.postgrest["item_history"]
             .select { filter { eq("user_id", userId) } }
             .decodeList<ItemHistoryDto>()
-        dao.upsertItemHistory(remoteHistory.map { it.toEntity() })
+        val pendingHistoryIds = dao.getPendingItemHistory().mapTo(HashSet()) { it.id }
+        val historyToUpsert = remoteHistory.map { it.toEntity() }.filterNot { it.id in pendingHistoryIds }
+        if (historyToUpsert.isNotEmpty()) dao.upsertItemHistory(historyToUpsert)
 
         val remoteTaskLists = supabase.postgrest["task_lists"]
             .select()
             .decodeList<TaskListDto>()
             .map { it.toEntity() }
         val activeTaskListIds = remoteTaskLists.map { it.id }
+        val pendingTaskListIds = organizerDao.getPendingTaskLists().mapTo(HashSet()) { it.id }
+        val taskListsToUpsert = remoteTaskLists.filterNot { it.id in pendingTaskListIds }
         if (activeTaskListIds.isEmpty()) {
             organizerDao.pruneAllSyncedTaskLists()
         } else {
             organizerDao.pruneSyncedTaskListsNotIn(activeTaskListIds)
-            organizerDao.upsertTaskLists(remoteTaskLists)
+            if (taskListsToUpsert.isNotEmpty()) organizerDao.upsertTaskLists(taskListsToUpsert)
         }
 
         val remoteTasks = supabase.postgrest["tasks"]
@@ -911,11 +1018,13 @@ class CartVrRepository(
             .decodeList<TaskDto>()
             .map { it.toEntity() }
         val activeTaskIds = remoteTasks.map { it.id }
+        val pendingTaskIds = organizerDao.getPendingTasks().mapTo(HashSet()) { it.id }
+        val tasksToUpsert = remoteTasks.filterNot { it.id in pendingTaskIds }
         if (activeTaskIds.isEmpty()) {
             organizerDao.pruneAllSyncedTasks()
         } else {
             organizerDao.pruneSyncedTasksNotIn(activeTaskIds)
-            organizerDao.upsertTasks(remoteTasks)
+            if (tasksToUpsert.isNotEmpty()) organizerDao.upsertTasks(tasksToUpsert)
         }
 
         val remoteSubtasks = supabase.postgrest["task_subtasks"]
@@ -923,11 +1032,13 @@ class CartVrRepository(
             .decodeList<TaskSubtaskDto>()
             .map { it.toEntity() }
         val activeSubtaskIds = remoteSubtasks.map { it.id }
+        val pendingSubtaskIds = organizerDao.getPendingSubtasks().mapTo(HashSet()) { it.id }
+        val subtasksToUpsert = remoteSubtasks.filterNot { it.id in pendingSubtaskIds }
         if (activeSubtaskIds.isEmpty()) {
             organizerDao.pruneAllSyncedSubtasks()
         } else {
             organizerDao.pruneSyncedSubtasksNotIn(activeSubtaskIds)
-            organizerDao.upsertSubtasks(remoteSubtasks)
+            if (subtasksToUpsert.isNotEmpty()) organizerDao.upsertSubtasks(subtasksToUpsert)
         }
 
         val remoteEvents = supabase.postgrest["calendar_events"]
@@ -935,11 +1046,13 @@ class CartVrRepository(
             .decodeList<CalendarEventDto>()
             .map { it.toEntity() }
         val activeEventIds = remoteEvents.map { it.id }
+        val pendingEventIds = organizerDao.getPendingCalendarEvents().mapTo(HashSet()) { it.id }
+        val eventsToUpsert = remoteEvents.filterNot { it.id in pendingEventIds }
         if (activeEventIds.isEmpty()) {
             organizerDao.pruneAllSyncedCalendarEvents()
         } else {
             organizerDao.pruneSyncedCalendarEventsNotIn(activeEventIds)
-            organizerDao.upsertCalendarEvents(remoteEvents)
+            if (eventsToUpsert.isNotEmpty()) organizerDao.upsertCalendarEvents(eventsToUpsert)
         }
 
         if (!householdId.isNullOrBlank()) {
@@ -948,11 +1061,13 @@ class CartVrRepository(
                 .decodeList<ProductBarcodeDto>()
                 .map { it.toEntity() }
             val activeBarcodeIds = remoteBarcodes.map { it.id }
+            val pendingBarcodeIds = storeDao.getPendingProductBarcodes().mapTo(HashSet()) { it.id }
+            val barcodesToUpsert = remoteBarcodes.filterNot { it.id in pendingBarcodeIds }
             if (activeBarcodeIds.isEmpty()) {
                 storeDao.pruneAllSyncedProductBarcodes()
             } else {
                 storeDao.pruneSyncedProductBarcodesNotIn(activeBarcodeIds)
-                storeDao.upsertProductBarcodes(remoteBarcodes)
+                if (barcodesToUpsert.isNotEmpty()) storeDao.upsertProductBarcodes(barcodesToUpsert)
             }
         }
 
@@ -961,11 +1076,13 @@ class CartVrRepository(
             .decodeList<LoyaltyCardDto>()
             .map { it.toEntity() }
         val activeCardIds = remoteCards.map { it.id }
+        val pendingCardIds = storeDao.getPendingLoyaltyCards().mapTo(HashSet()) { it.id }
+        val cardsToUpsert = remoteCards.filterNot { it.id in pendingCardIds }
         if (activeCardIds.isEmpty()) {
             storeDao.pruneAllSyncedLoyaltyCards()
         } else {
             storeDao.pruneSyncedLoyaltyCardsNotIn(activeCardIds)
-            storeDao.upsertLoyaltyCards(remoteCards)
+            if (cardsToUpsert.isNotEmpty()) storeDao.upsertLoyaltyCards(cardsToUpsert)
         }
 
         if (!householdId.isNullOrBlank()) {
@@ -974,11 +1091,13 @@ class CartVrRepository(
                 .decodeList<ItemPriceMemoryDto>()
                 .map { it.toEntity() }
             val activePriceIds = remotePrices.map { it.id }
+            val pendingPriceIds = kitchenDao.getPendingPriceMemory().mapTo(HashSet()) { it.id }
+            val pricesToUpsert = remotePrices.filterNot { it.id in pendingPriceIds }
             if (activePriceIds.isEmpty()) {
                 kitchenDao.pruneAllSyncedPriceMemory()
             } else {
                 kitchenDao.pruneSyncedPriceMemoryNotIn(activePriceIds)
-                kitchenDao.upsertPriceMemories(remotePrices)
+                if (pricesToUpsert.isNotEmpty()) kitchenDao.upsertPriceMemories(pricesToUpsert)
             }
         }
 
@@ -987,11 +1106,13 @@ class CartVrRepository(
             .decodeList<GroceryTripDto>()
             .map { it.toEntity() }
         val activeTripIds = remoteTrips.map { it.id }
+        val pendingTripIds = kitchenDao.getPendingGroceryTrips().mapTo(HashSet()) { it.id }
+        val tripsToUpsert = remoteTrips.filterNot { it.id in pendingTripIds }
         if (activeTripIds.isEmpty()) {
             kitchenDao.pruneAllSyncedGroceryTrips()
         } else {
             kitchenDao.pruneSyncedGroceryTripsNotIn(activeTripIds)
-            kitchenDao.upsertGroceryTrips(remoteTrips)
+            if (tripsToUpsert.isNotEmpty()) kitchenDao.upsertGroceryTrips(tripsToUpsert)
         }
 
         val remotePantry = supabase.postgrest["pantry_items"]
@@ -999,11 +1120,13 @@ class CartVrRepository(
             .decodeList<PantryItemDto>()
             .map { it.toEntity() }
         val activePantryIds = remotePantry.map { it.id }
+        val pendingPantryIds = kitchenDao.getPendingPantryItems().mapTo(HashSet()) { it.id }
+        val pantryToUpsert = remotePantry.filterNot { it.id in pendingPantryIds }
         if (activePantryIds.isEmpty()) {
             kitchenDao.pruneAllSyncedPantryItems()
         } else {
             kitchenDao.pruneSyncedPantryItemsNotIn(activePantryIds)
-            kitchenDao.upsertPantryItems(remotePantry)
+            if (pantryToUpsert.isNotEmpty()) kitchenDao.upsertPantryItems(pantryToUpsert)
         }
 
         val remoteRecipes = supabase.postgrest["recipes"]
@@ -1011,11 +1134,13 @@ class CartVrRepository(
             .decodeList<RecipeDto>()
             .map { it.toEntity() }
         val activeRecipeIds = remoteRecipes.map { it.id }
+        val pendingRecipeIds = kitchenDao.getPendingRecipes().mapTo(HashSet()) { it.id }
+        val recipesToUpsert = remoteRecipes.filterNot { it.id in pendingRecipeIds }
         if (activeRecipeIds.isEmpty()) {
             kitchenDao.pruneAllSyncedRecipes()
         } else {
             kitchenDao.pruneSyncedRecipesNotIn(activeRecipeIds)
-            kitchenDao.upsertRecipes(remoteRecipes)
+            if (recipesToUpsert.isNotEmpty()) kitchenDao.upsertRecipes(recipesToUpsert)
         }
 
         val remoteIngredients = supabase.postgrest["recipe_ingredients"]
@@ -1023,11 +1148,13 @@ class CartVrRepository(
             .decodeList<RecipeIngredientDto>()
             .map { it.toEntity() }
         val activeIngredientIds = remoteIngredients.map { it.id }
+        val pendingIngredientIds = kitchenDao.getPendingRecipeIngredients().mapTo(HashSet()) { it.id }
+        val ingredientsToUpsert = remoteIngredients.filterNot { it.id in pendingIngredientIds }
         if (activeIngredientIds.isEmpty()) {
             kitchenDao.pruneAllSyncedRecipeIngredients()
         } else {
             kitchenDao.pruneSyncedRecipeIngredientsNotIn(activeIngredientIds)
-            kitchenDao.upsertRecipeIngredients(remoteIngredients)
+            if (ingredientsToUpsert.isNotEmpty()) kitchenDao.upsertRecipeIngredients(ingredientsToUpsert)
         }
 
         val remoteMealPlans = supabase.postgrest["meal_plan_entries"]
@@ -1035,11 +1162,13 @@ class CartVrRepository(
             .decodeList<MealPlanEntryDto>()
             .map { it.toEntity() }
         val activeMealPlanIds = remoteMealPlans.map { it.id }
+        val pendingMealPlanIds = kitchenDao.getPendingMealPlanEntries().mapTo(HashSet()) { it.id }
+        val mealPlansToUpsert = remoteMealPlans.filterNot { it.id in pendingMealPlanIds }
         if (activeMealPlanIds.isEmpty()) {
             kitchenDao.pruneAllSyncedMealPlanEntries()
         } else {
             kitchenDao.pruneSyncedMealPlanEntriesNotIn(activeMealPlanIds)
-            kitchenDao.upsertMealPlanEntries(remoteMealPlans)
+            if (mealPlansToUpsert.isNotEmpty()) kitchenDao.upsertMealPlanEntries(mealPlansToUpsert)
         }
 
         val remoteChecklists = supabase.postgrest["reusable_checklists"]
@@ -1047,11 +1176,13 @@ class CartVrRepository(
             .decodeList<ReusableChecklistDto>()
             .map { it.toEntity() }
         val activeChecklistIds = remoteChecklists.map { it.id }
+        val pendingChecklistIds = householdDao.getPendingChecklists().mapTo(HashSet()) { it.id }
+        val checklistsToUpsert = remoteChecklists.filterNot { it.id in pendingChecklistIds }
         if (activeChecklistIds.isEmpty()) {
             householdDao.pruneAllSyncedChecklists()
         } else {
             householdDao.pruneSyncedChecklistsNotIn(activeChecklistIds)
-            householdDao.upsertChecklists(remoteChecklists)
+            if (checklistsToUpsert.isNotEmpty()) householdDao.upsertChecklists(checklistsToUpsert)
         }
 
         val remoteChecklistItems = supabase.postgrest["reusable_checklist_items"]
@@ -1059,11 +1190,13 @@ class CartVrRepository(
             .decodeList<ReusableChecklistItemDto>()
             .map { it.toEntity() }
         val activeChecklistItemIds = remoteChecklistItems.map { it.id }
+        val pendingChecklistItemIds = householdDao.getPendingChecklistItems().mapTo(HashSet()) { it.id }
+        val checklistItemsToUpsert = remoteChecklistItems.filterNot { it.id in pendingChecklistItemIds }
         if (activeChecklistItemIds.isEmpty()) {
             householdDao.pruneAllSyncedChecklistItems()
         } else {
             householdDao.pruneSyncedChecklistItemsNotIn(activeChecklistItemIds)
-            householdDao.upsertChecklistItems(remoteChecklistItems)
+            if (checklistItemsToUpsert.isNotEmpty()) householdDao.upsertChecklistItems(checklistItemsToUpsert)
         }
 
         val isKidAccount = prefs.isKid.first()
@@ -1105,11 +1238,13 @@ class CartVrRepository(
                 .decodeList<PinboardNoteDto>()
                 .map { it.toEntity() }
             val activePinboardIds = remotePinboard.map { it.id }
+            val pendingPinboardIds = householdDao.getPendingPinboardNotes().mapTo(HashSet()) { it.id }
+            val pinboardToUpsert = remotePinboard.filterNot { it.id in pendingPinboardIds }
             if (activePinboardIds.isEmpty()) {
                 householdDao.pruneAllSyncedPinboardNotes()
             } else {
                 householdDao.pruneSyncedPinboardNotesNotIn(activePinboardIds)
-                householdDao.upsertPinboardNotes(remotePinboard)
+                if (pinboardToUpsert.isNotEmpty()) householdDao.upsertPinboardNotes(pinboardToUpsert)
             }
         }
 
@@ -1299,12 +1434,14 @@ class CartVrRepository(
             is PostgresAction.Insert -> {
                 val entity = action.decodeRecord<ShoppingItemDto>().toEntity() ?: return
                 val previous = dao.getShoppingItemById(entity.id)
+                if (previous != null && previous.syncStatus != SyncStatus.SYNCED) return
                 dao.upsertShoppingItem(entity)
                 maybeEmitRealtimeNotification(previous = previous, current = entity, isInsert = true)
             }
             is PostgresAction.Update -> {
                 val entity = action.decodeRecord<ShoppingItemDto>().toEntity() ?: return
                 val previous = dao.getShoppingItemById(entity.id)
+                if (previous != null && previous.syncStatus != SyncStatus.SYNCED) return
                 dao.upsertShoppingItem(entity)
                 maybeEmitRealtimeNotification(previous = previous, current = entity, isInsert = false)
             }
@@ -1583,6 +1720,7 @@ class CartVrRepository(
                     organizerDao.hardDeleteTask(dto.id)
                 } else {
                     val previous = organizerDao.getTaskById(dto.id)
+                    if (previous != null && previous.syncStatus != SyncStatus.SYNCED) return
                     val entity = dto.toEntity()
                     organizerDao.upsertTask(entity)
                     maybeNotifySharedTask(previous = previous, current = entity)
@@ -1612,6 +1750,7 @@ class CartVrRepository(
                 if (!dto.isShared && dto.ownerId != currentUserId()) {
                     organizerDao.hardDeleteSubtask(dto.id)
                 } else {
+                    if (organizerDao.getPendingSubtasks().any { it.id == dto.id }) return
                     organizerDao.upsertSubtask(dto.toEntity())
                 }
             }
@@ -1636,6 +1775,7 @@ class CartVrRepository(
                     organizerDao.hardDeleteCalendarEvent(dto.id)
                 } else {
                     val previous = organizerDao.getCalendarEventById(dto.id)
+                    if (previous != null && previous.syncStatus != SyncStatus.SYNCED) return
                     val entity = dto.toEntity()
                     organizerDao.upsertCalendarEvent(entity)
                     maybeNotifySharedCalendarEvent(previous = previous, current = entity)
@@ -1846,6 +1986,8 @@ class CartVrRepository(
                     householdDao.deleteItemsByChecklistId(dto.id)
                     householdDao.hardDeleteChecklist(dto.id)
                 } else {
+                    val existing = householdDao.getChecklistById(dto.id)
+                    if (existing != null && existing.syncStatus != SyncStatus.SYNCED) return
                     householdDao.upsertChecklist(dto.toEntity())
                 }
             }
@@ -1870,6 +2012,8 @@ class CartVrRepository(
                 if (!dto.isShared && dto.ownerId != currentUserId()) {
                     householdDao.hardDeleteChecklistItem(dto.id)
                 } else {
+                    val existing = householdDao.getChecklistItemById(dto.id)
+                    if (existing != null && existing.syncStatus != SyncStatus.SYNCED) return
                     householdDao.upsertChecklistItem(dto.toEntity())
                 }
             }
@@ -1925,6 +2069,8 @@ class CartVrRepository(
                 if (!dto.isShared && dto.ownerId != currentUserId()) {
                     householdDao.hardDeletePinboardNote(dto.id)
                 } else {
+                    val existing = householdDao.getPinboardNoteById(dto.id)
+                    if (existing != null && existing.syncStatus != SyncStatus.SYNCED) return
                     householdDao.upsertPinboardNote(dto.toEntity())
                 }
             }
@@ -2420,7 +2566,7 @@ class CartVrRepository(
             )
         )
         refreshWidgetsAsync()
-        scope.launch { syncAll() }
+        schedulePushPending()
     }
 
     suspend fun softDeleteItem(item: ShoppingItemEntity) {
@@ -2766,7 +2912,7 @@ class CartVrRepository(
 
         rescheduleRemindersAsync()
         refreshWidgetsAsync()
-        scope.launch { syncAll() }
+        schedulePushPending()
         return nextDue
     }
 
@@ -2889,7 +3035,7 @@ class CartVrRepository(
                 syncStatus = SyncStatus.PENDING_UPSERT
             )
         )
-        scope.launch { syncAll() }
+        schedulePushPending()
     }
 
     suspend fun softDeleteSubtask(subtask: TaskSubtaskEntity) {
@@ -4114,7 +4260,7 @@ class CartVrRepository(
                 syncStatus = SyncStatus.PENDING_UPSERT
             )
         )
-        scope.launch { syncAll() }
+        schedulePushPending()
     }
 
     suspend fun softDeleteChecklistItem(item: ReusableChecklistItemEntity) {
@@ -4424,7 +4570,7 @@ class CartVrRepository(
                 syncStatus = SyncStatus.PENDING_UPSERT
             )
         )
-        scope.launch { syncAll() }
+        schedulePushPending()
     }
 
     suspend fun softDeletePinboardNote(note: PinboardNoteEntity) {

@@ -480,6 +480,7 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         return
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.imePadding()) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -1865,21 +1866,6 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
         )
     }
 
-    recipeBrowserUrl?.let { browserUrl ->
-        RecipeBrowserScreen(
-            initialUrl = browserUrl,
-            categories = categories,
-            history = history,
-            onClose = { recipeBrowserUrl = null },
-            onExtractedDraft = { draft ->
-                recipeBrowserUrl = null
-                editingRecipe = null
-                pendingRecipeDraft = draft
-                showRecipeEditorSheet = true
-            }
-        )
-    }
-
     if (showRecipeEditorSheet) {
         val editIngs = editingRecipe?.let { rec ->
             recipeIngredients.filter { it.recipeId == rec.id }
@@ -1986,5 +1972,21 @@ private fun AuthenticatedApp(viewModel: CartVrViewModel) {
                 sendIngredientsWeekStart = null
             }
         )
+    }
+
+    recipeBrowserUrl?.let { browserUrl ->
+        RecipeBrowserScreen(
+            initialUrl = browserUrl,
+            categories = categories,
+            history = history,
+            onClose = { recipeBrowserUrl = null },
+            onExtractedDraft = { draft ->
+                recipeBrowserUrl = null
+                editingRecipe = null
+                pendingRecipeDraft = draft
+                showRecipeEditorSheet = true
+            }
+        )
+    }
     }
 }
